@@ -6,7 +6,7 @@
 #[cfg(target_family = "wasm")]
 mod imp {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         sync::{
             OnceLock,
             atomic::{AtomicBool, Ordering},
@@ -17,6 +17,8 @@ mod imp {
     use web_sys::HtmlElement;
 
     const COARSE_POINTER_QUERY: &str = "(pointer: coarse)";
+    const LONG_PRESS_MS: f64 = 500.0;
+    const TOUCH_MOVE_SLOP: f32 = 10.0;
     const CANVAS_ID: &str = "brumm-canvas";
     const OVERLAY_Z_INDEX: &str = "10";
     const PRESS_EVENTS: [&str; 3] = ["pointerdown", "mousedown", "touchstart"];
@@ -33,6 +35,11 @@ mod imp {
     }
 
     thread_local! {
+        /// Where the composer's text input is drawn this frame (canvas points).
+        static INPUT_RECT: Cell<Option<egui::Rect>> = const { Cell::new(None) };
+        /// Start (event time, canvas point) of the touch that began over the composer.
+        static PRESS: Cell<Option<(f64, egui::Pos2)>> = const { Cell::new(None) };
+        static FOCUS_LISTENER_INSTALLED: Cell<bool> = const { Cell::new(false) };
         static OVERLAY: RefCell<Overlay> = RefCell::new(Overlay::default());
     }
 
@@ -46,6 +53,7 @@ mod imp {
     }
 
     pub fn begin_frame() {
+        INPUT_RECT.set(None);
         OVERLAY.with_borrow_mut(|overlay| overlay.wanted = None);
     }
 
@@ -60,6 +68,80 @@ mod imp {
             }
             overlay.wanted = Some(rect);
         });
+    }
+
+    /// The composer's text input is drawn at `rect`. iOS only opens the keyboard (and only allows
+    /// a clipboard read) from inside the touch event itself, while eframe reacts a frame later.
+    /// So the handlers below act on a lifted finger over this rect right away: a tap focuses the
+    /// hidden text input, a long press reads the clipboard (Safari's own "Paste" bubble) into the draft.
+    pub fn composer_input_at(ctx: &egui::Context, rect: egui::Rect) {
+        if !is_touch_device() {
+            return;
+        }
+        INPUT_RECT.set(Some(rect));
+        if FOCUS_LISTENER_INSTALLED.replace(true) {
+            return;
+        }
+        install_touch_handlers(ctx.clone());
+    }
+
+    fn install_touch_handlers(ctx: egui::Context) {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let on_touch_start =
+            Closure::<dyn FnMut(web_sys::TouchEvent)>::new(|event: web_sys::TouchEvent| {
+                let press = composer_touch_point(&event).map(|point| (event.time_stamp(), point));
+                PRESS.set(press);
+            });
+        let on_touch_end =
+            Closure::<dyn FnMut(web_sys::TouchEvent)>::new(move |event: web_sys::TouchEvent| {
+                let Some(point) = composer_touch_point(&event) else {
+                    return;
+                };
+                let was_long_press = PRESS.take().is_some_and(|(started, origin)| {
+                    event.time_stamp() - started >= LONG_PRESS_MS
+                        && origin.distance(point) <= TOUCH_MOVE_SLOP
+                });
+                if was_long_press {
+                    crate::web_clipboard::request(&ctx);
+                } else {
+                    focus_text_agent();
+                }
+            });
+        for (name, closure) in [("touchstart", on_touch_start), ("touchend", on_touch_end)] {
+            let _ =
+                document.add_event_listener_with_callback(name, closure.as_ref().unchecked_ref());
+            closure.forget();
+        }
+    }
+
+    /// The first changed touch, in canvas points, if it is over the composer's input.
+    fn composer_touch_point(event: &web_sys::TouchEvent) -> Option<egui::Pos2> {
+        let rect = INPUT_RECT.get()?;
+        let touch = event.changed_touches().get(0)?;
+        let bounds = canvas_element()?.get_bounding_client_rect();
+        let point = egui::pos2(
+            touch.client_x() as f32 - bounds.left() as f32,
+            touch.client_y() as f32 - bounds.top() as f32,
+        );
+        rect.contains(point).then_some(point)
+    }
+
+    fn focus_text_agent() {
+        let Some(agent) = canvas_element()
+            .and_then(|canvas| canvas.next_element_sibling())
+            .and_then(|element| element.dyn_into::<HtmlElement>().ok())
+        else {
+            return;
+        };
+        let options = web_sys::FocusOptions::new();
+        options.set_prevent_scroll(true);
+        let _ = agent.focus_with_options(&options);
+    }
+
+    fn canvas_element() -> Option<web_sys::Element> {
+        web_sys::window()?.document()?.get_element_by_id(CANVAS_ID)
     }
 
     pub fn end_frame() {
@@ -146,6 +228,8 @@ mod imp {
         false
     }
 
+    pub fn composer_input_at(_ctx: &egui::Context, _rect: egui::Rect) {}
+
     pub fn begin_frame() {}
 
     pub fn send_button_at(_ctx: &egui::Context, _rect: egui::Rect) {}
@@ -157,4 +241,6 @@ mod imp {
     }
 }
 
-pub use imp::{begin_frame, end_frame, is_touch_device, send_button_at, take_send_tap};
+pub use imp::{
+    begin_frame, composer_input_at, end_frame, is_touch_device, send_button_at, take_send_tap,
+};

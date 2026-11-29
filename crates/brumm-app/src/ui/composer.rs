@@ -15,6 +15,7 @@ use crate::{
         files::{FileDialogs, format_size},
         icons, theme,
     },
+    web_clipboard, web_ime,
 };
 
 const PILL_MIN_HEIGHT: f32 = 44.0;
@@ -151,7 +152,17 @@ fn pill(ui: &mut egui::Ui, input_id: egui::Id, draft: &mut String) {
                                     )
                                     .desired_width(f32::INFINITY)
                                     .show(ui);
+                                touch::composer_input_at(ui.ctx(), output.response.rect);
+                                if output.response.has_focus() {
+                                    let cursor = output
+                                        .cursor_range
+                                        .map_or(usize::MAX, |range| range.primary.index.into());
+                                    web_ime::mirror_composer(draft, cursor);
+                                }
                                 paste_menu(&output.response, input_id);
+                                if let Some(text) = web_clipboard::take() {
+                                    emoji::insert_at_cursor(ui.ctx(), input_id, draft, &text);
+                                }
                             });
                     },
                 );
@@ -166,8 +177,12 @@ pub fn paste_menu_requested_id() -> egui::Id {
 
 /// Right-click menu of the input. Paste is resolved in the main screen, which can also send copied files.
 fn paste_menu(response: &egui::Response, input_id: egui::Id) {
+    if touch::is_touch_device() {
+        return; // `touch.rs` reads the clipboard on a long press
+    }
     response.context_menu(|ui| {
         if ui.button("Paste").clicked() {
+            web_clipboard::request(ui.ctx());
             ui.data_mut(|data| data.insert_temp(paste_menu_requested_id(), true));
             ui.memory_mut(|memory| memory.request_focus(input_id));
             ui.ctx().request_repaint();

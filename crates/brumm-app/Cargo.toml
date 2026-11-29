@@ -55,13 +55,16 @@ wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
+    "Clipboard",
     "CssStyleDeclaration",
     "Document",
+    "Navigator",
     "Blob",
     "BlobPropertyBag",
     "DomRect",
     "Element",
     "Event",
+    "FocusOptions",
     "EventTarget",
     "File",
     "FileList",
@@ -75,6 +78,9 @@ web-sys = { version = "0.3", features = [
     "MessageEvent",
     "Node",
     "Response",
+    "Touch",
+    "TouchEvent",
+    "TouchList",
     "Url",
     "UrlSearchParams",
     "VisibilityState",

@@ -12,7 +12,9 @@ mod state;
 mod touch;
 mod ui;
 mod version;
+mod web_clipboard;
 mod web_files;
+mod web_ime;
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
