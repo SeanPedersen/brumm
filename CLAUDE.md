@@ -179,8 +179,9 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   window manager's frame.
 - **Window icon / app identity:** the viewport sets `app_id = "brumm"` plus an embedded PNG. Wayland shells ignore a
   client-set icon and match `app_id` → `brumm.desktop` → `Icon=` in the icon theme, so the icon only appears after
-  `scripts/install-desktop.sh` installed the entry and the hicolor PNG. That script also rewrites `Exec=` to the
-  absolute binary path: the shell runs with the session `PATH` (no `~/.local/bin`), so `Exec=brumm` would not launch.
+  `scripts/install-desktop.sh` installed the entry and the hicolor PNG. That script also copies the binary to
+  `~/.local/bin/brumm` (a copy, not a symlink into `target/`, which a clean wipes) and rewrites `Exec=` to that absolute path: the shell
+  runs with the session `PATH` (no `~/.local/bin`), so `Exec=brumm` would not launch. Rerun it after a rebuild to update the installed app.
 
 ## Layout
 ```
@@ -342,7 +343,7 @@ cargo clippy -p brumm-app -p brumm-worker --target wasm32-unknown-unknown
 (cd crates/brumm-app && trunk serve)         # browser build: http://localhost:8080/?profile=alice
 cargo run -- --profile alice                 # separate data dir per profile
 cargo run -- --profile bob                   # 2nd instance to chat locally
-scripts/install-desktop.sh [binary]          # user-level desktop entry + hicolor icon + ~/.local/bin/brumm
+scripts/install-desktop.sh [binary]          # user-level desktop entry + hicolor icon + copy to ~/.local/bin/brumm
 deploy/deploy.sh                             # web client: trunk --release, rsync, docker compose on the host
 ```
 **Web deploy** (`deploy/`): a static Caddy container (`docker-compose.yml`, `Caddyfile`) joins an
