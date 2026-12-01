@@ -48,13 +48,13 @@ pub fn show(
             ui.vertical_centered(|ui| {
                 ui.add_space(48.0);
                 ui.heading(
-                    egui::RichText::new("brumm")
+                    egui::RichText::new("Brumm")
                         .size(48.0)
                         .strong()
                         .color(theme::ACCENT_LIGHT),
                 );
                 ui.label(
-                    egui::RichText::new("no phone number · no servers · just you")
+                    egui::RichText::new("no phone number · decentral · secure e2ee")
                         .color(theme::MUTED_TEXT),
                 );
                 ui.add_space(24.0);
