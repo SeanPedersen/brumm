@@ -99,10 +99,14 @@ cargo run --release -- --profile bob                   # e.g. to chat with yours
 ```
 Profile data lives in `~/.local/share/brumm/profiles/<profile>/` (Linux).
 
+Build profiles:
+- `cargo build --release`: fast local build (no LTO, incremental, stripped) → `target/release/brumm`.
+- `cargo build --profile dist`: slow shipping build (fat LTO, `panic = abort`), smallest and fastest binary → `target/dist/brumm`.
+
 Desktop integration (taskbar icon and app grid entry on Wayland/GNOME):
 ```sh
 cargo build --release
-scripts/install-desktop.sh      # -> ~/.local/share/{applications,icons/hicolor/256x256}, ~/.local/bin/brumm
+scripts/install-desktop.sh      # installs the newest of target/{dist,release}/brumm -> ~/.local/share/{applications,icons/hicolor/256x256}, ~/.local/bin/brumm
 ```
 Wayland compositors ignore window icons set by the client: they match the window's `app_id` against an
 installed `brumm.desktop` and take its `Icon=`. Running straight from `target/` therefore shows the

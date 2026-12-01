@@ -344,6 +344,8 @@ Target: window in ~100 ms, private memory in the tens of MB. Keep it that way.
   on eviction). Large originals are not cached; they stay in the database.
 - SQLite runs `WAL` + `synchronous = NORMAL`; the schema batch only runs when `user_version`
   differs. Keep single-row lookups keyed (e.g. `outbox_item`) instead of scanning a list.
+- `cargo build --release` is the fast local profile (no LTO, 16 codegen units, incremental, still stripped) and writes
+  `target/release/brumm`, so `scripts/install-desktop.sh` works unchanged.
 - Ship builds with `cargo build --profile dist` (fat LTO, `codegen-units = 1`, `panic = abort`):
   ~30 MB binary and ~19 MB code pages vs ~26 MB for the release profile.
 

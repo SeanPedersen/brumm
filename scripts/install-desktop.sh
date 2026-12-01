@@ -9,11 +9,25 @@
 # from the icon theme. So without this step a native Wayland window always shows the
 # generic fallback icon.
 #
-# Usage: scripts/install-desktop.sh [path-to-binary]   (default: target/release/brumm)
+# Usage: scripts/install-desktop.sh [path-to-binary]
+# Default: the most recently built of target/dist/brumm and target/release/brumm.
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-binary="${1:-$repo_root/target/release/brumm}"
+
+# Newest existing build wins, so the install follows whichever profile was built last.
+newest_build() {
+    local candidate newest=""
+    for candidate in "$repo_root/target/dist/brumm" "$repo_root/target/release/brumm"; do
+        [[ -x "$candidate" ]] || continue
+        if [[ -z "$newest" || "$candidate" -nt "$newest" ]]; then
+            newest="$candidate"
+        fi
+    done
+    echo "${newest:-$repo_root/target/release/brumm}"
+}
+
+binary="${1:-$(newest_build)}"
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin_dir="${BRUMM_BIN_DIR:-$HOME/.local/bin}"
 apps_dir="$data_home/applications"
