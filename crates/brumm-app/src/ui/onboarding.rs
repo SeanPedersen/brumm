@@ -54,7 +54,7 @@ pub fn show(
                         .color(theme::ACCENT_LIGHT),
                 );
                 ui.label(
-                    egui::RichText::new("no phone number · decentral · secure e2ee")
+                    egui::RichText::new("free · secure · decentral")
                         .color(theme::MUTED_TEXT),
                 );
                 ui.add_space(24.0);
