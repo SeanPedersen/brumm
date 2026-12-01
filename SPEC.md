@@ -225,7 +225,46 @@ B: SyncMessages item that B deleted → refused, DeleteSync back to A
   seen in the last 6 rounds; at most once per interval per device, and **never while envelopes for it are queued**
   (B does not answer while it has envelopes queued for A). The reverse direction is B's own round.
 - Digest and answer go out directly (no outbox), so an offline device does not accumulate them; the repairs are
-  ordinary envelopes. Reactions and delivery status are not compared.
+  ordinary envelopes. Reactions and delivery status are not compared. Edits are: the bucket hash also covers the
+  edit time of every edited message (unedited messages hash exactly their id, as before). A bucket that differs while
+  the id sets match means an edit is missing somewhere, so the side that sees it sends its edits of that bucket as
+  `EditSync` and the newer edit time wins on the receiver.
+
+### 6.5 Editing messages [Edit ✅]
+Telegram UX: own **text** messages only (files have no text), no time limit, no edit history.
+- **Wire** (appended variants): `Payload::Edit(Edit { message_id, text, edited_at_ms })` to the contact's devices,
+  `Payload::EditSync { contact, edit }` to own devices (Notes: `contact` is our own key), `GroupPayload::Edit(Edit)`.
+  A contact's `Edit` applies only to a message we received from them; an `EditSync` from an own device to any message
+  in that chat. In a group only the message's author (checked against the stored sender) may edit.
+- **Last write wins** by `edited_at_ms` (`messages.edited_at_ms`, schema v13). An edit that outruns its message is
+  kept (`pending_edits`, ≤ 256, pruned with the retention period) and applied when the message is inserted; an edit
+  of a deleted message is dropped.
+- **Ticks restart.** Our edit sets the message back to pending and travels under its own envelope id
+  (`messages.edit_envelope`): until that envelope is acked / posted to the relays, its acks and relay posts, not the
+  original's, decide the ticks (`Store::message_of_envelope`). Groups: pending until the edit unit was published (✓).
+  Notes with no other device: delivered at once.
+- **UI**: Edit in the message menu, or ↑ in an empty composer (last own text message). The text moves into the
+  composer, a banner "Edit message" with the original shows above it, the send button becomes a check mark; Enter /
+  check saves (unchanged text just ends the edit), Esc / ✕ cancels and the previous draft comes back. Leaving the chat
+  cancels. The bubble shows `edited` before its time.
+
+### 6.6 Replying [Reply ✅]
+Telegram UX: any message (own or others', files too) can be answered with a text.
+- **Wire**: `Body::Reply { text, reply_to: ReplyRef { message_id, author, snippet } }` (appended `Body` variant, so it
+  rides in `Chat`, `SentTranscript`, history sync and `GroupPayload::Chat` unchanged). `snippet` ≤ 100 chars: the
+  first line, or `📎 name` for a file. `Command::SendReply { conversation, text, reply_to }` builds the quote from
+  the stored original; a reply to a message that is gone is refused.
+- **Storage** (schema v14): the body is stored as plain text, the quote in `message_replies` (so edits, search and
+  previews are unchanged); history sync and own-device repair rejoin them. Deleting a message drops its quote row.
+- **The quote points at the original**: when a message is loaded the quote is resolved against the stored original
+  (`ReplyView`): `Live` shows its current first line (so an edit shows up; the UI also patches loaded quotes on
+  `MessageEdited`), `Deleted` ("Deleted message", no text — also after delete-for-everyone, since the text must not
+  live on in a quote), `Unavailable` (never arrived / pruned) falls back to the sender's snapshot, muted, with a hint.
+  A snapshot is unverified (the sender wrote it), which is why a stored original always wins.
+- One level only: a quote never shows the quote of the quoted message.
+- **UI**: Reply in the message menu, or a swipe to the left over a message on touch devices. A banner "Reply to <name>"
+  with the quoted first line shows above the composer (✕ / Esc cancels; opening a chat or an edit drops it); the sent
+  bubble shows an accent-barred quote block above its text; clicking a `Live` quote scrolls to the original and tints it.
 
 ---
 
@@ -636,4 +675,3 @@ and a leaked profile exposes only its own chats. The protocol is unchanged: a bo
 - **Python** (`python/`): a stdlib-only client over the same socket; the wheel bundles the binary.
 - Measured: ~10 MB for the daemon, +23 MB for the first profile, +4 MB for each further one (cap 16 by default).
 - Limits: invites still need the inviter online (§5, M3); an invite created before the lock can still be accepted.
-

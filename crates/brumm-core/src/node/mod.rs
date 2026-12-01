@@ -15,6 +15,7 @@ mod commands;
 mod contacts;
 mod delivery;
 mod drain;
+mod edits;
 pub use drain::SHUTDOWN_DRAIN_MAX;
 mod groups;
 pub use groups::GroupTiming;

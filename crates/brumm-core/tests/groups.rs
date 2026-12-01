@@ -98,6 +98,64 @@ async fn members_chat_and_a_kicked_member_cannot_read_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_member_edits_a_message_and_only_its_author_can() {
+    let Trio {
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+        ..
+    } = trio("group-edit").await;
+    let conversation = ConversationId::Group(group);
+
+    let id = bob.send_group_text(group, "meeting at 5").await;
+    alice.wait_group_texts(group, &["meeting at 5"]).await;
+    carol.wait_group_texts(group, &["meeting at 5"]).await;
+
+    // Alice did not write it.
+    alice.send(Command::EditMessage { conversation, id, text: "hijacked".into() });
+    alice.expect_error().await;
+
+    bob.send(Command::EditMessage { conversation, id, text: "meeting at 6".into() });
+    bob.status(id, DeliveryStatus::Pending).await;
+    for node in [&mut alice, &mut carol] {
+        let seen = node.wait_group_texts(group, &["meeting at 6"]).await;
+        assert!(seen[0].edited);
+    }
+    bob.status(id, DeliveryStatus::Sent).await;
+    let own = bob.group_messages(group).await;
+    assert_eq!(texts(&own), vec!["meeting at 6"]);
+    assert!(own[0].edited);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_reply_quotes_its_original_for_every_member() {
+    use brumm_core::api::ReplyState;
+    let Trio {
+        mut alice,
+        mut bob,
+        mut carol,
+        group,
+        ..
+    } = trio("group-reply").await;
+    let conversation = ConversationId::Group(group);
+
+    let original = bob.send_group_text(group, "who brings snacks?").await;
+    alice.wait_group_texts(group, &["who brings snacks?"]).await;
+    carol.wait_group_texts(group, &["who brings snacks?"]).await;
+
+    alice.send(Command::SendReply { conversation, text: "me".into(), reply_to: original });
+    for node in [&mut bob, &mut carol] {
+        let seen = node.wait_group_texts(group, &["who brings snacks?", "me"]).await;
+        let quote = seen[1].reply.as_ref().expect("quote");
+        assert_eq!((quote.id, quote.state, quote.text.as_str()), (original, ReplyState::Live, "who brings snacks?"));
+    }
+    let on_carol = carol.group_messages(group).await;
+    assert_eq!(on_carol[1].reply.as_ref().unwrap().author, "Bob");
+    assert_eq!(bob.group_messages(group).await[1].reply.as_ref().unwrap().author, "You");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_owner_leaving_hands_the_group_to_the_first_admin() {
     let Trio {
         mut alice,

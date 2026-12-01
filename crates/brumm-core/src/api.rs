@@ -92,6 +92,20 @@ pub enum Command {
         ids: Vec<MessageId>,
         for_everyone: bool,
     },
+    /// Sends `text` as an answer to the message `reply_to` of the same conversation (the
+    /// quote is taken from the stored original).
+    SendReply {
+        conversation: ConversationId,
+        text: String,
+        reply_to: MessageId,
+    },
+    /// Replaces the text of one of our own text messages and sends the new text to the
+    /// conversation and our other devices. Answered with [`Event::MessageEdited`].
+    EditMessage {
+        conversation: ConversationId,
+        id: MessageId,
+        text: String,
+    },
     /// Replaces our profile photo (empty `image` removes it) and shares it with contacts.
     SetAvatar {
         image: Vec<u8>,
@@ -279,6 +293,13 @@ pub enum Event {
         conversation: ConversationId,
         ids: Vec<MessageId>,
     },
+    /// A text message got new text (ours or another's). Our own edit also sets the status back
+    /// to pending via [`Event::MessageStatusChanged`] until the edit is delivered.
+    MessageEdited {
+        conversation: ConversationId,
+        id: MessageId,
+        text: String,
+    },
     /// A profile photo changed (own or a contact's); `None` means it was removed.
     AvatarChanged {
         user: UserKey,
@@ -445,10 +466,36 @@ pub struct MessageView {
     pub reactions: ReactionsView,
     pub sent_at_ms: u64,
     pub status: DeliveryStatus,
+    /// The text was replaced after sending.
+    pub edited: bool,
+    /// The message this one answers, as it is now.
+    pub reply: Option<ReplyView>,
     /// Groups: who wrote an incoming message.
     pub sender: Option<SenderView>,
     /// Groups: a line about the group itself ("Bob joined"), not a message.
     pub system: bool,
+}
+
+/// The quote above a reply. It follows the original: an edit shows up here, a deleted original
+/// turns it into [`ReplyState::Deleted`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyView {
+    pub id: MessageId,
+    /// Who wrote the original ("You" for our own messages); empty if unknown.
+    pub author: String,
+    /// First line of the original, or the file name. Empty once deleted.
+    pub text: String,
+    pub state: ReplyState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplyState {
+    /// The original is stored here: the quote shows its current text and can jump to it.
+    Live,
+    /// The original was deleted.
+    Deleted,
+    /// The original never arrived (or was pruned); the quote is what the sender saw.
+    Unavailable,
 }
 
 /// Latest message of one conversation, used for the chat list.

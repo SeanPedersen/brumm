@@ -82,6 +82,49 @@ pub fn send_plane(painter: &Painter, rect: Rect, color: Color32) {
     canvas.polyline(&[fold, tip]);
 }
 
+/// Pencil: a tilted body with its tip at the lower left.
+pub fn pencil(painter: &Painter, rect: Rect, color: Color32) {
+    let canvas = Canvas::new(painter, rect, color);
+    let outline = [
+        Pos2::new(4.0, 20.0),
+        Pos2::new(5.0, 15.5),
+        Pos2::new(16.0, 4.5),
+        Pos2::new(19.5, 8.0),
+        Pos2::new(8.5, 19.0),
+        Pos2::new(4.0, 20.0),
+    ];
+    canvas.polyline(&outline);
+    canvas.polyline(&[Pos2::new(14.0, 6.5), Pos2::new(17.5, 10.0)]);
+}
+
+/// Reply: an arrow that turns back on itself.
+pub fn reply(painter: &Painter, rect: Rect, color: Color32) {
+    let canvas = Canvas::new(painter, rect, color);
+    canvas.polyline(&[Pos2::new(10.0, 5.5), Pos2::new(4.0, 11.5), Pos2::new(10.0, 17.5)]);
+    canvas.polyline(&[
+        Pos2::new(4.5, 11.5),
+        Pos2::new(14.0, 11.5),
+        Pos2::new(19.5, 14.0),
+        Pos2::new(19.5, 19.0),
+    ]);
+}
+
+/// Check mark.
+pub fn check(painter: &Painter, rect: Rect, color: Color32) {
+    Canvas::new(painter, rect, color).polyline(&[
+        Pos2::new(4.5, 12.5),
+        Pos2::new(9.5, 17.5),
+        Pos2::new(19.5, 6.5),
+    ]);
+}
+
+/// Cross (✕).
+pub fn close(painter: &Painter, rect: Rect, color: Color32) {
+    let canvas = Canvas::new(painter, rect, color);
+    canvas.polyline(&[Pos2::new(5.0, 5.0), Pos2::new(19.0, 19.0)]);
+    canvas.polyline(&[Pos2::new(19.0, 5.0), Pos2::new(5.0, 19.0)]);
+}
+
 /// Smiley: outline, two eyes and a smile.
 pub fn smiley(painter: &Painter, rect: Rect, color: Color32) {
     const FACE_RADIUS: f32 = 9.0;

@@ -1,16 +1,19 @@
 //! Message composer: attach button, a one-line pill that grows with its content (Shift+Enter adds
 //! a line), an emoji picker and a round send button. Enter sends too, except on touch devices.
 //! A draft over the text limit is kept and not sent; a notice above the pill says why.
+//! Editing a sent message reuses the pill (see `editing.rs`): a banner above it, a check mark as
+//! the button, Enter saves, Esc cancels. ↑ in an empty composer edits the last own text message.
 
 use brumm_core::{
     api::{Command, ConversationId},
-    wire::MAX_TEXT_BYTES,
+    wire::{MAX_TEXT_BYTES, MessageId},
 };
-use egui::{Color32, Rect, Sense, Vec2};
+use egui::{Color32, Rect, Sense, Vec2, text::{CCursor, CCursorRange}};
 
 use crate::{
     touch,
     ui::{
+        editing::{self, Editing, Replying},
         emoji,
         files::{FileDialogs, format_size},
         icons, theme,
@@ -34,15 +37,30 @@ pub struct Composer<'a> {
     /// Set after switching chats until the input actually holds focus, so typing can start
     /// immediately even if the click that opened the chat takes focus away on the same frame.
     pub grab_focus: bool,
+    /// The message being edited, if any.
+    pub editing: &'a mut Option<Editing>,
+    /// The message the next text answers, if any.
+    pub replying: &'a mut Option<Replying>,
+    /// The newest own text message of this chat: what ↑ edits.
+    pub last_own_text: Option<(MessageId, &'a str)>,
 }
 
-/// Returns whether the input already held keyboard focus when the frame began.
-pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) -> bool {
+pub struct Output {
+    /// Whether the input already held keyboard focus when the frame began.
+    pub had_focus: bool,
+    /// ↑ started an edit of this message: the chat scrolls to it.
+    pub edit_started: Option<MessageId>,
+}
+
+pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) -> Output {
     let Composer {
         conversation,
         draft,
         dialogs,
         grab_focus,
+        editing,
+        replying,
+        last_own_text,
     } = composer;
     let input_id = ui.make_persistent_id(("composer", conversation));
     let had_focus = ui.memory(|memory| memory.has_focus(input_id));
@@ -55,6 +73,45 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
         });
     if grab_focus {
         ui.memory_mut(|memory| memory.request_focus(input_id));
+    }
+    let mut edit_started = None;
+    if had_focus
+        && editing.is_some()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        && let Some(editing) = editing.take()
+    {
+        editing.cancel(draft);
+    }
+    if had_focus
+        && editing.is_none()
+        && replying.is_some()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        *replying = None;
+    }
+    if had_focus
+        && editing.is_none()
+        && draft.is_empty()
+        && let Some((id, text)) = last_own_text
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp))
+    {
+        *editing = Some(Editing::start(conversation, id, text.to_owned(), draft));
+        *replying = None;
+        edit_started = Some(id);
+    }
+    if let Some(active) = editing.as_mut()
+        && std::mem::take(&mut active.place_caret)
+    {
+        place_caret_at_end(ui.ctx(), input_id, draft);
+        ui.memory_mut(|memory| memory.request_focus(input_id));
+    }
+    if editing.as_ref().is_some_and(|active| editing::edit_banner(ui, active))
+        && let Some(editing) = editing.take()
+    {
+        editing.cancel(draft);
+    }
+    if replying.as_ref().is_some_and(|active| editing::reply_banner(ui, active)) {
+        *replying = None;
     }
 
     let text_len = draft.trim().len();
@@ -79,21 +136,55 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
         // Right-to-left: the send button takes its space first, the pill fills the rest. A
         // hand-computed width would overflow and fight the sidebar resize.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            send_clicked = send_button(ui, input_id, sendable);
+            send_clicked = send_button(ui, input_id, sendable, editing.is_some());
             pill(ui, input_id, draft);
         });
     });
 
-    if (enter_pressed || send_clicked) && sendable {
-        commands.push(Command::SendText {
-            conversation,
-            text: draft.trim().to_owned(),
-            id: None,
+    let submitted = enter_pressed || send_clicked;
+    if submitted && let Some(active) = editing.as_ref() {
+        let unchanged = active.is_unchanged(draft);
+        if unchanged || sendable {
+            if !unchanged {
+                commands.push(Command::EditMessage {
+                    conversation: active.conversation,
+                    id: active.id,
+                    text: draft.trim().to_owned(),
+                });
+            }
+            if let Some(active) = editing.take() {
+                active.cancel(draft);
+            }
+            ui.memory_mut(|memory| memory.request_focus(input_id));
+        }
+    } else if submitted && sendable {
+        let text = draft.trim().to_owned();
+        commands.push(match replying.take() {
+            Some(target) => Command::SendReply {
+                conversation,
+                text,
+                reply_to: target.id,
+            },
+            None => Command::SendText {
+                conversation,
+                text,
+                id: None,
+            },
         });
         draft.clear();
         ui.memory_mut(|memory| memory.request_focus(input_id));
     }
-    had_focus
+    Output {
+        had_focus,
+        edit_started,
+    }
+}
+
+fn place_caret_at_end(ctx: &egui::Context, input_id: egui::Id, text: &str) {
+    let mut state = egui::TextEdit::load_state(ctx, input_id).unwrap_or_default();
+    let end = CCursor::new(text.chars().count());
+    state.cursor.set_char_range(Some(CCursorRange::one(end)));
+    state.store(ctx, input_id);
 }
 
 fn pill(ui: &mut egui::Ui, input_id: egui::Id, draft: &mut String) {
@@ -217,7 +308,7 @@ fn is_sendable(trimmed_len: usize) -> bool {
     trimmed_len > 0 && trimmed_len <= MAX_TEXT_BYTES
 }
 
-fn send_button(ui: &mut egui::Ui, input_id: egui::Id, active: bool) -> bool {
+fn send_button(ui: &mut egui::Ui, input_id: egui::Id, active: bool, saving_edit: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(SEND_BUTTON_SIZE), Sense::click());
     touch::send_button_at(ui.ctx(), rect);
     // Pressing the button must not move keyboard focus to it (or the keyboard would close).
@@ -233,11 +324,12 @@ fn send_button(ui: &mut egui::Ui, input_id: egui::Id, active: bool) -> bool {
     };
     ui.painter()
         .circle_filled(rect.center(), SEND_BUTTON_SIZE / 2.0, fill);
-    icons::send_plane(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(SEND_ICON_SIZE)),
-        icon_color,
-    );
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(SEND_ICON_SIZE));
+    if saving_edit {
+        icons::check(ui.painter(), icon_rect, icon_color);
+    } else {
+        icons::send_plane(ui.painter(), icon_rect, icon_color);
+    }
     (response.clicked() || tapped) && active
 }
 
@@ -258,6 +350,8 @@ mod tests {
         crate::ui::theme::apply(&ctx);
         let dialogs = FileDialogs::default();
         let mut draft = draft.to_owned();
+        let mut editing = None;
+        let mut replying = None;
         let mut height = 0.0;
         for _ in 0..3 {
             let screen_rect = Some(egui::Rect::from_min_size(
@@ -277,6 +371,9 @@ mod tests {
                             draft: &mut draft,
                             dialogs: &dialogs,
                             grab_focus: false,
+                            editing: &mut editing,
+                            replying: &mut replying,
+                            last_own_text: None,
                         };
                         show(ui, composer, &mut commands);
                         height = ui.min_rect().height();

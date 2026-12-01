@@ -567,6 +567,8 @@ mod tests {
             reactions: ReactionsView::default(),
             sent_at_ms: 5,
             status: DeliveryStatus::Delivered,
+            edited: false,
+            reply: None,
             sender: None,
             system: false,
         };

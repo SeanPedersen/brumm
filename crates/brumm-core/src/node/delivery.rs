@@ -365,13 +365,15 @@ impl Node {
         let Some(conversation) = self.store.outbox_chat(&device, &envelope_id)? else {
             return Ok(());
         };
-        if self.store.message_status(&conversation, &envelope_id)? == Some(DeliveryStatus::Pending)
-        {
+        let Some(message) = self.store.message_of_envelope(&conversation, &envelope_id)? else {
+            return Ok(());
+        };
+        if self.store.message_status(&conversation, &message)? == Some(DeliveryStatus::Pending) {
             self.store
-                .set_status(&conversation, &envelope_id, DeliveryStatus::Sent)?;
+                .set_status(&conversation, &message, DeliveryStatus::Sent)?;
             self.events.emit(Event::MessageStatusChanged {
                 conversation,
-                id: envelope_id,
+                id: message,
                 status: DeliveryStatus::Sent,
             });
         }
@@ -389,16 +391,22 @@ impl Node {
         let Some(Some(conversation)) = self.store.dequeue(&device, &envelope_id)? else {
             return Ok(());
         };
+        // The original message, or the message whose edit this envelope carries (an edit in
+        // flight takes over the ticks from the original envelope).
+        let Some(message) = self.store.message_of_envelope(&conversation, &envelope_id)? else {
+            return Ok(());
+        };
         // Delivered to any device of the contact wins over a failure on another device.
-        if self.store.message_status(&conversation, &envelope_id)?
-            == Some(DeliveryStatus::Delivered)
-        {
+        if self.store.message_status(&conversation, &message)? == Some(DeliveryStatus::Delivered) {
             return Ok(());
         }
-        self.store.set_status(&conversation, &envelope_id, status)?;
+        self.store.set_status(&conversation, &message, status)?;
+        if status == DeliveryStatus::Delivered {
+            self.store.finish_edit_delivery(&conversation, &message)?;
+        }
         self.events.emit(Event::MessageStatusChanged {
             conversation,
-            id: envelope_id,
+            id: message,
             status,
         });
         Ok(())

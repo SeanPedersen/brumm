@@ -418,9 +418,49 @@ impl AppState {
                     message.status = status;
                 }
             }
+            Event::MessageEdited {
+                conversation,
+                id,
+                text,
+            } => {
+                if let Some(message) = self
+                    .conversations
+                    .get_mut(&conversation)
+                    .and_then(|messages| messages.iter_mut().rev().find(|message| message.id == id))
+                {
+                    message.text.clone_from(&text);
+                    message.edited = true;
+                }
+                // Quotes of the message follow its new text.
+                let quote = brumm_core::wire::Body::Text(text.clone()).snippet();
+                for reply in self
+                    .conversations
+                    .get_mut(&conversation)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|message| message.reply.as_mut())
+                    .filter(|reply| reply.id == id)
+                {
+                    reply.text.clone_from(&quote);
+                }
+                if let Some(preview) = self
+                    .previews
+                    .get_mut(&conversation)
+                    .filter(|preview| preview.id == id)
+                {
+                    preview.text = text;
+                    preview.edited = true;
+                }
+            }
             Event::MessagesDeleted { conversation, ids } => {
                 if let Some(messages) = self.conversations.get_mut(&conversation) {
                     messages.retain(|message| !ids.contains(&message.id));
+                    for reply in messages.iter_mut().filter_map(|message| message.reply.as_mut()) {
+                        if ids.contains(&reply.id) {
+                            reply.state = brumm_core::api::ReplyState::Deleted;
+                            reply.text.clear();
+                        }
+                    }
                 }
                 for id in &ids {
                     self.forget_attachment((conversation, *id), ctx);
@@ -681,6 +721,8 @@ mod tests {
             sent_at_ms: u64::from(id),
             status: brumm_core::api::DeliveryStatus::Delivered,
             sender: None,
+            edited: false,
+            reply: None,
             system: false,
         }
     }
@@ -717,6 +759,28 @@ mod tests {
         assert_eq!(state.selected, Some(bob));
         assert_eq!(state.stale_conversations, vec![bob]);
         assert_eq!(state.remember_open, None);
+    }
+
+    #[test]
+    fn an_edit_replaces_the_text_in_the_chat_and_the_preview() {
+        let mut state = AppState::default();
+        let bob = chat(2);
+        let ctx = egui::Context::default();
+        let original = message(bob, 5);
+        state.conversations.insert(bob, vec![original.clone()]);
+        state.previews.insert(bob, original);
+        state.apply(
+            Event::MessageEdited {
+                conversation: bob,
+                id: [5; 16],
+                text: "better".into(),
+            },
+            &ctx,
+        );
+        for shown in [&state.conversations[&bob][0], &state.previews[&bob]] {
+            assert_eq!(shown.text, "better");
+            assert!(shown.edited);
+        }
     }
 
     #[test]

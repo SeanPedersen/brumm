@@ -437,6 +437,8 @@ mod tests {
             sent_at_ms: 1_700_000_000_000 + u64::from(id) * 1000,
             status: DeliveryStatus::Delivered,
             sender: None,
+            edited: false,
+            reply: None,
             system: false,
         }
     }

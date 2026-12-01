@@ -27,6 +27,10 @@ pub const MAX_FILE_NAME_CHARS: usize = 255;
 pub const MAX_AVATAR_BYTES: usize = 24 * 1024;
 pub const MAX_DELETE_IDS: usize = 256;
 pub const MAX_REACTION_BYTES: usize = 32;
+/// A reply quotes this many characters of the original.
+pub const MAX_REPLY_SNIPPET_CHARS: usize = 100;
+const FILE_SNIPPET_PREFIX: &str = "📎 ";
+const TRUNCATION_MARK: char = '…';
 /// Plaintext budget per history chunk, leaving room for Olm + framing overhead.
 pub const HISTORY_CHUNK_BYTES: usize = 32 * 1024;
 
@@ -181,6 +185,10 @@ pub enum Payload {
     GroupWelcome(Box<group::join::GroupWelcome>),
     /// Own-device sync: a group we created, joined or left, with its keys.
     GroupSync(Box<group::join::GroupSync>),
+    /// The sender's user edited the text of one of their messages.
+    Edit(Edit),
+    /// Own-device sync: "I edited a message in the conversation with `contact`" (Notes: our own key).
+    EditSync { contact: UserKey, edit: Edit },
 }
 
 /// Messages from `since_ms` on (Notes: all of them), summarized per bucket. Both sides compare
@@ -240,6 +248,20 @@ impl Reaction {
     }
 }
 
+/// New text of an existing text message; the latest `edited_at_ms` wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edit {
+    pub message_id: MessageId,
+    pub text: String,
+    pub edited_at_ms: u64,
+}
+
+impl Edit {
+    pub fn is_valid(&self) -> bool {
+        Body::Text(self.text.clone()).is_valid()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Avatar {
     pub subject: UserKey,
@@ -260,15 +282,67 @@ pub struct ChatMessage {
     pub body: Body,
 }
 
+/// The message a reply answers. `snippet` (and `author`) are what the sender saw when replying;
+/// receivers show the live original when they have it and this only as a fallback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyRef {
+    pub message_id: MessageId,
+    /// Who wrote the quoted message.
+    pub author: UserKey,
+    /// First characters of its text, or the file name.
+    pub snippet: String,
+}
+
+/// Append-only (wire compatibility).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
     Text(String),
     File { name: String, data: Vec<u8> },
+    /// A text that answers another message. Stored as plain text plus a row in `message_replies`.
+    Reply { text: String, reply_to: ReplyRef },
 }
 
 impl Body {
+    /// The text of a text message or reply.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Body::Text(text) | Body::Reply { text, .. } => Some(text),
+            Body::File { .. } => None,
+        }
+    }
+
+    /// What a quote shows of this message: its first line, or the file name, cut short.
+    pub fn snippet(&self) -> String {
+        let (line, prefix) = match self {
+            Body::File { name, .. } => (name.as_str(), FILE_SNIPPET_PREFIX),
+            other => (
+                other.text().and_then(|text| text.trim().lines().next()).unwrap_or_default(),
+                "",
+            ),
+        };
+        let length = prefix.chars().count() + line.chars().count();
+        let mut snippet: String = prefix.chars().chain(line.chars()).take(MAX_REPLY_SNIPPET_CHARS).collect();
+        if length > MAX_REPLY_SNIPPET_CHARS {
+            snippet.pop();
+            snippet.push(TRUNCATION_MARK);
+        }
+        snippet
+    }
+
+    /// Splits a reply into the body that is stored and the quote kept next to it.
+    pub fn into_stored(self) -> (Body, Option<ReplyRef>) {
+        match self {
+            Body::Reply { text, reply_to } => (Body::Text(text), Some(reply_to)),
+            other => (other, None),
+        }
+    }
+
     pub fn is_valid(&self) -> bool {
         match self {
+            Body::Reply { text, reply_to } => {
+                reply_to.snippet.chars().count() <= MAX_REPLY_SNIPPET_CHARS
+                    && Body::Text(text.clone()).is_valid()
+            }
             Body::Text(text) => !text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES,
             Body::File { name, data } => {
                 !name.trim().is_empty()

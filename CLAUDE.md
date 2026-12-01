@@ -29,6 +29,19 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   the recipient answers with `Payload::Receipt` → Delivered ✔✔. A payload over one event (24.5 KiB, events must stay
   < 64 KiB) goes as up to 64 letter parts (`mailbox/parts.rs`: split + bounded reassembly, blake3-checked), so text and
   files up to `MAX_MAILBOX_BYTES` (1.5 MiB) reach offline devices; group letters use the same parts.
+- **Editing messages done** (SPEC.md §6.5): `Command::EditMessage` → `Payload::Edit` / `EditSync` / `GroupPayload::Edit`
+  (`node/edits.rs`, group part in `node/groups/messages.rs`), last write wins by `edited_at_ms` (schema v13:
+  `messages.edited_at_ms`, `edit_envelope`, `pending_edits` for edits that outrun their message). The edit travels under
+  its own envelope id and the message goes back to pending, so its ticks show whether the edit arrived
+  (`Store::message_of_envelope` decides which message an ack belongs to). The reconcile bucket hash includes edit times, so
+  a lost edit is repaired (`Repair::edited`). UI: `ui/editing.rs` (banner, `Editing`), menu "Edit", ↑ in an empty composer,
+  Enter saves / Esc cancels, `edited` label before the time. `MessageView.edited`. Not exposed to headless hosts yet
+  (`brumm-host` dto, arrival-order reads never re-deliver an edited message).
+- **Replying done** (SPEC.md §6.6): `Command::SendReply` → `Body::Reply { text, reply_to: ReplyRef }` (appended `Body` variant, so it
+  flows through chat, transcripts, history sync and group chat). Stored as plain text + `message_replies` row (schema v14,
+  `store/replies.rs`); quotes resolve at load time to `MessageView.reply: ReplyView` (`Live` follows edits, `Deleted`, `Unavailable`
+  = sender's snapshot). UI: menu "Reply" + swipe left on touch (`chat.rs handle_swipe_to_reply`), banner `editing::Replying`,
+  quote block in `bubble.rs` (`QUOTE_BLOCK_HEIGHT` is part of `estimated_height`), click on a live quote jumps via `search.reveal`.
 - **Rich messages done:** inline files (`Body::File`, ≤ 10 MiB, one sealed envelope; > `MAX_MAILBOX_BYTES`
   is only delivered while both are online), "delete for everyone" (`Payload::Delete` / own-device `DeleteSync`),
   profile photos (`Payload::Avatar`, ≤ 24 KiB, stored in the `avatars` table, schema v5 upgrades v4 in place),
@@ -195,6 +208,8 @@ crates/brumm-core/        no UI; everything async/network/storage
   src/node/linking.rs     link / remove devices, apply own DeviceList, revocation
   src/node/delivery.rs    per-device outbox: enqueue (seal once), flush, acks, mailbox fallback, receipts
   src/node/inbound.rs     decrypt + dedupe + apply Envelope payloads
+  src/store/replies.rs    reply quotes: message_replies table, resolve to Live / Deleted / Unavailable
+  src/node/edits.rs       edit own text messages: apply locally, reset ticks, send Edit / EditSync; receive_edit
   src/node/drain.rs       shutdown: post the whole outbox to the Nostr relays, capped wait
   src/node/reconcile.rs   own-device consistency rounds: when to run, apply digest / have / missing messages
   src/node/groups/        group glue: mod (runtime, tick), ops, keys (epochs, rekeys, grants), messages, pending (op
@@ -222,6 +237,7 @@ crates/brumm-core/        no UI; everything async/network/storage
   tests/mailbox.rs        e2e via in-memory Nostr relay: never online together, receipts
   tests/groups.rs         e2e: groups (kick, succession, catch-up, Nostr only, own devices, announcement)
   tests/large_group.rs    e2e: 1 000 generated members + 4 real nodes (pointer joins, blobs at size, peer ranking)
+  tests/edits.rs          e2e: edit reaches contact + ticks restart, offline contact via mailbox, own devices + Notes, replies (live / edited / deleted quote)
   tests/consistency.rs    e2e: lost envelopes/deletes/sessions repaired, mailbox notes once + in order
                           (simulates losses by editing a stopped node's DB, `Stopped::sql`)
   tests/network.rs        ignored (needs internet): relay-only, DNS rediscovery, offline retry, public Nostr relays
@@ -261,6 +277,7 @@ crates/brumm-app/         eframe binary `brumm` (desktop + browser); index.html 
                           with inline time/ticks, grouping, day pills, pill composer, jump-to-latest),
                           chat_search.rs (query, snippets, jump target), time_fmt.rs
                           (jiff 1.0 local time)
+                          editing.rs (composer edit mode: Editing state + banner),
                           bubble.rs (text/image/file-card bubble + clickable links + selection chrome + context menu),
                           markdown/ (parse: pure markdown → Doc, layout: Doc → galleys + decorations, fonts: bold face),
                           composer.rs (growing one-line pill, emoji, attach), emoji.rs (picker, insert at

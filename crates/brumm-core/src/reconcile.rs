@@ -9,7 +9,10 @@
 //! 3. A → B the messages B lacks ([`Repair::send`]). Ids only B holds ([`Repair::they_have`]) are
 //!    either deleted on A (A tells B to delete them) or arrive with B's own round.
 //!
-//! Only ids are compared, never bodies: message ids are random and a message never changes.
+//! Only ids and edit times are compared, never bodies: message ids are random and the one thing
+//! that changes in a message is its text, whose latest edit time is part of the bucket hash.
+//! A bucket that differs only by an edit shows equal id sets; the side that sees it sends its
+//! edits of that bucket ([`Repair::edited`]) and the newer edit time wins on the receiver.
 //! Only 1:1 conversations (Notes included) take part; groups have their own catch-up (SPEC.md §14.4).
 
 use std::collections::BTreeMap;
@@ -26,27 +29,34 @@ const BUCKET_HASH_CONTEXT: &str = "brumm 2026 sync bucket v1";
 
 type BucketKey = (ConversationId, u32);
 
-/// Sorted ids per bucket of every 1:1 conversation.
-fn buckets(index: &[IndexedMessage]) -> BTreeMap<BucketKey, Vec<MessageId>> {
-    let mut buckets: BTreeMap<BucketKey, Vec<MessageId>> = BTreeMap::new();
+/// A message id and when its text was last edited (0: never).
+type Entry = (MessageId, u64);
+
+/// Entries sorted by id per bucket of every 1:1 conversation.
+fn buckets(index: &[IndexedMessage]) -> BTreeMap<BucketKey, Vec<Entry>> {
+    let mut buckets: BTreeMap<BucketKey, Vec<Entry>> = BTreeMap::new();
     for message in index.iter().filter(|m| m.conversation.is_direct()) {
         let week = u32::try_from(message.sent_at_ms / BUCKET_MS).unwrap_or(u32::MAX);
         buckets
             .entry((message.conversation, week))
             .or_default()
-            .push(message.id);
+            .push((message.id, message.edited_at_ms));
     }
-    for ids in buckets.values_mut() {
-        ids.sort_unstable();
-        ids.dedup();
+    for entries in buckets.values_mut() {
+        entries.sort_unstable();
+        entries.dedup_by_key(|(id, _)| *id);
     }
     buckets
 }
 
-fn bucket_hash(ids: &[MessageId]) -> BucketHash {
+/// Unedited messages hash exactly their id, so buckets without edits match older builds.
+fn bucket_hash(entries: &[Entry]) -> BucketHash {
     let mut hasher = blake3::Hasher::new_derive_key(BUCKET_HASH_CONTEXT);
-    for id in ids {
+    for (id, edited_at_ms) in entries {
         hasher.update(id);
+        if *edited_at_ms != 0 {
+            hasher.update(&edited_at_ms.to_le_bytes());
+        }
     }
     let mut hash = BucketHash::default();
     let width = hash.len();
@@ -60,11 +70,11 @@ pub fn digest(since_ms: u64, index: &[IndexedMessage]) -> SyncDigest {
         since_ms,
         buckets: buckets(index)
             .into_iter()
-            .filter_map(|((conversation, week), ids)| {
+            .filter_map(|((conversation, week), entries)| {
                 Some(SyncBucket {
                     contact: conversation.direct()?,
                     week,
-                    hash: bucket_hash(&ids),
+                    hash: bucket_hash(&entries),
                 })
             })
             .collect(),
@@ -78,15 +88,15 @@ pub fn answer(theirs: &SyncDigest, index: &[IndexedMessage]) -> Option<SyncHave>
     let mut differing = Vec::new();
     for bucket in &theirs.buckets {
         let key = (ConversationId::Direct(bucket.contact), bucket.week);
-        let ids = ours.remove(&key).unwrap_or_default();
-        if bucket_hash(&ids) != bucket.hash {
-            differing.extend(bucket_ids(key, ids));
+        let entries = ours.remove(&key).unwrap_or_default();
+        if bucket_hash(&entries) != bucket.hash {
+            differing.extend(bucket_ids(key, entries));
         }
     }
     // Buckets they do not have at all.
     differing.extend(
         ours.into_iter()
-            .filter_map(|(key, ids)| bucket_ids(key, ids)),
+            .filter_map(|(key, entries)| bucket_ids(key, entries)),
     );
     (!differing.is_empty()).then_some(SyncHave {
         since_ms: theirs.since_ms,
@@ -94,11 +104,11 @@ pub fn answer(theirs: &SyncDigest, index: &[IndexedMessage]) -> Option<SyncHave>
     })
 }
 
-fn bucket_ids((conversation, week): BucketKey, ids: Vec<MessageId>) -> Option<SyncBucketIds> {
+fn bucket_ids((conversation, week): BucketKey, entries: Vec<Entry>) -> Option<SyncBucketIds> {
     Some(SyncBucketIds {
         contact: conversation.direct()?,
         week,
-        ids,
+        ids: entries.into_iter().map(|(id, _)| id).collect(),
     })
 }
 
@@ -109,6 +119,8 @@ pub struct Repair {
     pub send: Vec<(ConversationId, Vec<MessageId>)>,
     /// Theirs, missing here: deleted here (they must delete too), or new to us.
     pub they_have: Vec<(ConversationId, Vec<MessageId>)>,
+    /// Ours that were edited, in the reported buckets: send their edits, the newer one wins there.
+    pub edited: Vec<(ConversationId, Vec<MessageId>)>,
 }
 
 /// `index` must use `theirs.since_ms`.
@@ -116,21 +128,30 @@ pub fn repair(theirs: &SyncHave, index: &[IndexedMessage]) -> Repair {
     let ours = buckets(index);
     let mut send: BTreeMap<ConversationId, Vec<MessageId>> = BTreeMap::new();
     let mut they_have: BTreeMap<ConversationId, Vec<MessageId>> = BTreeMap::new();
+    let mut edited: BTreeMap<ConversationId, Vec<MessageId>> = BTreeMap::new();
     for bucket in &theirs.buckets {
         let conversation = ConversationId::Direct(bucket.contact);
         let mine = ours
             .get(&(conversation, bucket.week))
             .map_or(&[][..], Vec::as_slice);
-        let missing_there = mine.iter().filter(|id| !bucket.ids.contains(id));
+        let missing_there = mine
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| !bucket.ids.contains(id));
         send.entry(conversation).or_default().extend(missing_there);
         let missing_here = bucket
             .ids
             .iter()
-            .filter(|id| mine.binary_search(id).is_err());
+            .filter(|id| mine.binary_search_by_key(id, |(mine, _)| mine).is_err());
         they_have
             .entry(conversation)
             .or_default()
             .extend(missing_here);
+        let ours_edited = mine
+            .iter()
+            .filter(|(id, edited_at_ms)| *edited_at_ms != 0 && bucket.ids.contains(id))
+            .map(|(id, _)| id);
+        edited.entry(conversation).or_default().extend(ours_edited);
     }
     let non_empty = |map: BTreeMap<ConversationId, Vec<MessageId>>| {
         map.into_iter().filter(|(_, ids)| !ids.is_empty()).collect()
@@ -138,6 +159,7 @@ pub fn repair(theirs: &SyncHave, index: &[IndexedMessage]) -> Repair {
     Repair {
         send: non_empty(send),
         they_have: non_empty(they_have),
+        edited: non_empty(edited),
     }
 }
 
@@ -155,6 +177,7 @@ mod tests {
             conversation,
             id: [id; 16],
             sent_at_ms,
+            edited_at_ms: 0,
         }
     }
 
@@ -194,6 +217,7 @@ mod tests {
             Repair {
                 send: vec![(NOTES, vec![[99; 16]])],
                 they_have: vec![],
+                ..Repair::default()
             }
         );
     }
@@ -207,6 +231,7 @@ mod tests {
             Repair {
                 send: vec![(BOB, vec![[1; 16]])],
                 they_have: vec![(BOB, vec![[3; 16]])],
+                ..Repair::default()
             }
         );
         // The reverse round finds the mirror image.
@@ -215,6 +240,7 @@ mod tests {
             Repair {
                 send: vec![(BOB, vec![[3; 16]])],
                 they_have: vec![(BOB, vec![[1; 16]])],
+                ..Repair::default()
             }
         );
     }
@@ -228,6 +254,7 @@ mod tests {
             Repair {
                 send: vec![],
                 they_have: vec![(BOB, vec![[7; 16]])],
+                ..Repair::default()
             }
         );
     }
@@ -241,6 +268,7 @@ mod tests {
             Repair {
                 send: vec![(NOTES, vec![[1; 16]])],
                 they_have: vec![(BOB, vec![[1; 16]])],
+                ..Repair::default()
             }
         );
     }
@@ -291,6 +319,30 @@ mod tests {
         }
         assert_eq!(answer(&digest(0, &a), &b), None);
         assert_eq!(answer(&digest(0, &b), &a), None);
+    }
+
+    #[test]
+    fn an_edit_only_one_side_has_is_found_although_the_ids_match() {
+        let plain = vec![at(BOB, 1, 10), at(BOB, 2, 20)];
+        let mut edited = plain.clone();
+        edited[1].edited_at_ms = 500;
+        let have = answer(&digest(0, &plain), &edited).expect("the hashes differ");
+        assert_eq!(
+            repair(&have, &edited),
+            Repair {
+                edited: vec![(BOB, vec![[2; 16]])],
+                ..Repair::default()
+            },
+            "the editing side offers its edits"
+        );
+        // Without edits the hash is the one of older builds, which hashed ids only.
+        assert_eq!(digest(0, &plain).buckets[0].hash, {
+            let mut hasher = blake3::Hasher::new_derive_key(BUCKET_HASH_CONTEXT);
+            hasher.update(&[1; 16]).update(&[2; 16]);
+            let mut hash = BucketHash::default();
+            hash.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+            hash
+        });
     }
 
     #[test]

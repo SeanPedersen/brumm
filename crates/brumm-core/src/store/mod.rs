@@ -3,7 +3,9 @@
 //! the per-device delivery outbox. Olm pickles are encrypted with the device's pickle key; the
 //! database itself relies on OS disk encryption for now (SPEC.md §10).
 
+mod edits;
 mod groups;
+mod replies;
 
 use std::path::Path;
 
@@ -28,12 +30,12 @@ use crate::{
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 14;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
 /// tables, [`groups::GROUP_SCHEMA`]; v11 adds `group_pending_logs` and
-/// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]).
+/// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -69,6 +71,8 @@ CREATE TABLE IF NOT EXISTS messages (
     received_at_ms INTEGER,
     status         INTEGER NOT NULL,
     sender         BLOB,
+    edited_at_ms   INTEGER,
+    edit_envelope  BLOB,
     PRIMARY KEY (conversation, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (conversation, sent_at_ms);
@@ -113,6 +117,21 @@ CREATE TABLE IF NOT EXISTS seen_ciphertexts (
     envelope_id BLOB NOT NULL,
     seen_at_ms  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS message_replies (
+    conversation  BLOB NOT NULL,
+    id            BLOB NOT NULL,
+    target_id     BLOB NOT NULL,
+    author        BLOB NOT NULL,
+    snippet       TEXT NOT NULL,
+    PRIMARY KEY (conversation, id)
+);
+CREATE TABLE IF NOT EXISTS pending_edits (
+    conversation  BLOB NOT NULL,
+    id            BLOB NOT NULL,
+    text          TEXT NOT NULL,
+    edited_at_ms  INTEGER NOT NULL,
+    PRIMARY KEY (conversation, id)
+);
 CREATE TABLE IF NOT EXISTS deleted_messages (
     conversation  BLOB NOT NULL,
     id            BLOB NOT NULL,
@@ -125,6 +144,13 @@ const OUTBOX_ENVELOPE_COLUMN: &str = "envelope";
 /// Author of a group message (v9). NULL in 1:1 chats, where the direction says who wrote it;
 /// empty for a system line ("Bob joined").
 const MESSAGE_SENDER_COLUMN: &str = "sender";
+/// When the text was last replaced (v13); NULL for a message never edited.
+const MESSAGE_EDITED_COLUMN: &str = "edited_at_ms";
+/// Envelope id of our newest edit that no device acked yet (v13). Its ack, not the original
+/// message's, decides the tick again. NULL when nothing is pending.
+const MESSAGE_EDIT_ENVELOPE_COLUMN: &str = "edit_envelope";
+/// Edits that arrived before their message are kept (bounded) and applied when it is inserted.
+const MAX_PENDING_EDITS: i64 = 256;
 /// Arrival order of a message on this device (v12), the cursor of [`Store::conversation_page_after`].
 /// Taken from a counter in `meta`, so it is never reused, also not after the newest row was deleted.
 const MESSAGE_SEQ_COLUMN: &str = "seq";
@@ -186,12 +212,13 @@ pub struct Store {
     db: Connection,
 }
 
-/// A message's identity and bucket time, without its body.
+/// A message's identity, bucket time and last edit time (0: never edited), without its body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexedMessage {
     pub conversation: ConversationId,
     pub id: MessageId,
     pub sent_at_ms: u64,
+    pub edited_at_ms: u64,
 }
 
 pub struct ConversationPage {
@@ -227,10 +254,10 @@ fn list_body_column() -> String {
 }
 
 /// Column of the arrival number in [`Store::conversation_page_after`], after [`SENDER_COLUMNS`].
-const SEQ_COLUMN_INDEX: usize = 8;
-/// The author key and (for groups) the name of the member, columns 6 and 7 of a message row.
+const SEQ_COLUMN_INDEX: usize = 9;
+/// The author key, (for groups) the name of the member and the edit time, columns 6 to 8 of a message row.
 const SENDER_COLUMNS: &str = "sender, (SELECT display_name FROM group_members
-    WHERE group_members.group_id = substr(messages.conversation, 2) AND group_members.user_key = messages.sender)";
+    WHERE group_members.group_id = substr(messages.conversation, 2) AND group_members.user_key = messages.sender), edited_at_ms";
 
 /// Initial history sync on a freshly linked device. `expected` comes from the linking device's
 /// manifest; chunks may arrive before it, so `received` is counted regardless.
@@ -274,6 +301,8 @@ impl Store {
             tx.execute_batch(groups::GROUP_SCHEMA)?;
             add_column_if_missing(&tx, "outbox", OUTBOX_ENVELOPE_COLUMN, "BLOB")?;
             add_column_if_missing(&tx, "messages", MESSAGE_SENDER_COLUMN, "BLOB")?;
+            add_column_if_missing(&tx, "messages", MESSAGE_EDITED_COLUMN, "INTEGER")?;
+            add_column_if_missing(&tx, "messages", MESSAGE_EDIT_ENVELOPE_COLUMN, "BLOB")?;
             add_column_if_missing(
                 &tx,
                 "group_invitations",
@@ -845,6 +874,7 @@ impl Store {
         status: DeliveryStatus,
         received_at_ms: Option<u64>,
     ) -> Result<bool> {
+        let (body, reply) = message.body.clone().into_stored();
         let inserted = self.db.execute(
             "INSERT OR IGNORE INTO messages (conversation, id, direction, body, sent_at_ms, received_at_ms, status)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
@@ -853,12 +883,18 @@ impl Store {
                 conversation.to_stored(),
                 message.id.as_slice(),
                 direction_code(direction),
-                wire::encode(&message.body),
+                wire::encode(&body),
                 message.sent_at_ms as i64,
                 received_at_ms.map(|at| at as i64),
                 status_code(status)
             ],
         )?;
+        if inserted == 1 {
+            if let Some(reply) = &reply {
+                self.insert_reply(conversation, &message.id, reply)?;
+            }
+            self.apply_held_edit(conversation, &message.id)?;
+        }
         Ok(inserted == 1)
     }
 
@@ -871,6 +907,7 @@ impl Store {
         status: DeliveryStatus,
         sender: &[u8],
     ) -> Result<bool> {
+        let (body, reply) = message.body.clone().into_stored();
         let inserted = self.db.execute(
             "INSERT OR IGNORE INTO messages (conversation, id, direction, body, sent_at_ms, received_at_ms, status, sender)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
@@ -879,13 +916,18 @@ impl Store {
                 conversation.to_stored(),
                 message.id.as_slice(),
                 direction_code(direction),
-                wire::encode(&message.body),
+                wire::encode(&body),
                 message.sent_at_ms as i64,
                 crate::clock::now_ms() as i64,
                 status_code(status),
                 sender
             ],
         )?;
+        if inserted == 1
+            && let Some(reply) = &reply
+        {
+            self.insert_reply(conversation, &message.id, reply)?;
+        }
         Ok(inserted == 1)
     }
 
@@ -919,6 +961,7 @@ impl Store {
                 ConversationId::Group(_) => self.group_reactions(conversation)?,
             };
             view.reactions = reactions.remove(id).unwrap_or_default();
+            self.attach_replies(std::slice::from_mut(view))?;
         }
         Ok(view)
     }
@@ -1069,10 +1112,10 @@ impl Store {
             ConversationId::Direct(_) => self.conversation_reactions(conversation)?,
             ConversationId::Group(_) => self.group_reactions(conversation)?,
         };
-        for message in messages {
+        for message in messages.iter_mut() {
             message.reactions = reactions.remove(&message.id).unwrap_or_default();
         }
-        Ok(())
+        self.attach_replies(messages)
     }
 
     /// Latest message per conversation, for the chat list. Avoids loading full histories at
@@ -1227,13 +1270,15 @@ impl Store {
         keep_all: &ConversationId,
     ) -> Result<Vec<IndexedMessage>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT conversation, id, sent_at_ms FROM messages WHERE sent_at_ms >= ?1 OR conversation = ?2",
+            "SELECT conversation, id, sent_at_ms, COALESCE(edited_at_ms, 0) FROM messages
+             WHERE sent_at_ms >= ?1 OR conversation = ?2",
         )?;
         let rows = stmt.query_map(params![since_ms as i64, keep_all.to_stored()], |row| {
             Ok(IndexedMessage {
                 conversation: conversation_from_row(row, 0)?,
                 id: blob_array(row, 1)?,
                 sent_at_ms: row.get::<_, i64>(2)? as u64,
+                edited_at_ms: row.get::<_, i64>(3)? as u64,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1260,7 +1305,11 @@ impl Store {
                     })
                 })
                 .optional()?;
-            items.extend(item);
+            if let Some(mut item) = item {
+                let reply = self.stored_reply(&conversation, id)?;
+                item.message.body = replies::rejoin(item.message.body, reply);
+                items.push(item);
+            }
         }
         Ok(items)
     }
@@ -1314,6 +1363,7 @@ impl Store {
             };
             if deleted == 1 {
                 removed.push(*id);
+                self.forget_replies(conversation, id)?;
             }
             if deleted == 1 || !self.message_exists(conversation, id)? {
                 self.db.execute(
@@ -1324,6 +1374,7 @@ impl Store {
         }
         self.purge_orphan_reactions()?;
         self.purge_orphan_previews()?;
+        self.purge_orphan_replies()?;
         Ok(removed)
     }
 
@@ -1422,6 +1473,10 @@ impl Store {
         self.db.execute(
             "DELETE FROM deleted_messages WHERE deleted_at_ms < ?1 AND conversation != ?2",
             params![cutoff_ms as i64, keep.to_stored()],
+        )?;
+        self.db.execute(
+            "DELETE FROM pending_edits WHERE edited_at_ms < ?1",
+            params![cutoff_ms as i64],
         )?;
         self.purge_orphan_reactions()?;
         self.purge_orphan_previews()?;
@@ -1642,7 +1697,7 @@ fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
     let (text, attachment) = match file_head(blob) {
         Some((name, size)) => (String::new(), Some(AttachmentView { name, size })),
         None => match body_from_blob(row, 3)? {
-            Body::Text(text) => (text, None),
+            Body::Text(text) | Body::Reply { text, .. } => (text, None),
             Body::File { name, data } => (
                 String::new(),
                 Some(AttachmentView {
@@ -1672,6 +1727,8 @@ fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         reactions: ReactionsView::default(),
         sent_at_ms: row.get::<_, i64>(4)? as u64,
         status: status_from_code(row.get(5)?),
+        edited: row.get::<_, Option<i64>>(8)?.is_some(),
+        reply: None,
         sender,
         system,
     })
@@ -2211,12 +2268,14 @@ mod tests {
                 IndexedMessage {
                     conversation: notes,
                     id: [1; 16],
-                    sent_at_ms: 5
+                    sent_at_ms: 5,
+                    edited_at_ms: 0
                 },
                 IndexedMessage {
                     conversation: bob,
                     id: [3; 16],
-                    sent_at_ms: 50
+                    sent_at_ms: 50,
+                    edited_at_ms: 0
                 },
             ]
         );
@@ -2228,7 +2287,14 @@ mod tests {
 
     /// v8 keyed conversations by the bare user key (`contact`, `outbox.chat_contact`).
     fn v8_schema() -> String {
-        let v8 = SCHEMA
+        // Tables added after v8 do not exist in a v8 database.
+        let mut v8 = SCHEMA.to_owned();
+        for table in ["message_replies", "pending_edits"] {
+            let start = v8.find(&format!("CREATE TABLE IF NOT EXISTS {table} (")).expect("table in schema");
+            let end = start + v8[start..].find(");\n").expect("end of table") + 3;
+            v8.replace_range(start..end, "");
+        }
+        let v8 = v8
             .replace("conversation", "contact")
             .replace("    chat          BLOB,", "    chat_contact  BLOB,")
             .replace("    sender         BLOB,\n", "");

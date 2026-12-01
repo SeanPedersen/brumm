@@ -113,6 +113,8 @@ mod tests {
             reactions: Default::default(),
             sent_at_ms: 0,
             status: DeliveryStatus::Delivered,
+            edited: false,
+            reply: None,
             sender: sender.map(|byte| SenderView {
                 user_key: [byte; 32],
                 display_name: format!("member {byte}"),

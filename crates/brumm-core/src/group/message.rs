@@ -68,6 +68,8 @@ pub enum GroupPayload {
     /// A checkpoint stored as a blob (the encoded [`Checkpoint`], `len` bytes); members fetch
     /// it from whoever has it.
     CheckpointBlob { blob: BlobHash, len: u64 },
+    /// The sender edits the text of a message it wrote.
+    Edit(wire::Edit),
 }
 
 /// Largest checkpoint a device fetches: a 10k-member group with 8 devices each, with room.

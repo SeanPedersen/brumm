@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use brumm_core::{
     api::{Command, ConversationId, Direction, GroupId, GroupStatus, MessageView},
-    wire::MessageId,
+    wire::{Body, MessageId},
 };
 use egui::{Color32, FontId, Rect, Sense, Vec2};
 
@@ -22,6 +22,7 @@ use crate::{
         bubble::{self, Action},
         chat_search::{self, Pending},
         composer::{self, Composer},
+        editing,
         files::{self, FileDialogs},
         group_rows, sync_hint, theme, time_fmt,
     },
@@ -95,6 +96,16 @@ const SEARCH_ICON_BUTTON: f32 = 36.0;
 #[derive(Default)]
 pub struct ChatView {
     selection: Vec<MessageId>,
+    /// The message whose text is in the composer for editing.
+    pub editing: Option<editing::Editing>,
+    /// The message the next text answers (banner above the composer).
+    pub replying: Option<editing::Replying>,
+    /// Reply was chosen (menu or swipe) for this message; the composer takes it at the start of the next frame.
+    reply_request: Option<MessageId>,
+    /// Touch: where a finger went down and on which message, to recognise a swipe to reply.
+    swipe: Option<(usize, egui::Pos2)>,
+    /// "Edit" was chosen in a message's menu; the composer takes it at the start of the next frame.
+    edit_request: Option<(MessageId, String)>,
     /// Messages awaiting delete confirmation, and whether to also delete them for the contact.
     delete_dialog: Option<DeleteDialog>,
     requested_attachments: HashSet<(ConversationId, MessageId)>,
@@ -261,6 +272,29 @@ pub fn show(
     let grab_focus = chat.pending_focus == Some(conversation)
         && !chat.search.is_active()
         && !touch::is_touch_device();
+    if let Some(id) = chat.reply_request.take()
+        && let Some(target) = messages.iter().find(|message| message.id == id)
+        && !target.system
+    {
+        if let Some(previous) = chat.editing.take() {
+            previous.cancel(draft);
+        }
+        chat.replying = Some(editing::Replying {
+            conversation,
+            id,
+            author: reply_author(target, view.name),
+            snippet: quote_snippet(target),
+        });
+        chat.pending_focus = Some(conversation);
+    }
+    if let Some((id, text)) = chat.edit_request.take() {
+        chat.replying = None;
+        if let Some(previous) = chat.editing.take() {
+            previous.cancel(draft);
+        }
+        chat.editing = Some(editing::Editing::start(conversation, id, text, draft));
+        chat.search.reveal(id);
+    }
     egui::Panel::bottom("composer")
         .frame(
             egui::Frame::new()
@@ -274,15 +308,26 @@ pub fn show(
                 });
                 return;
             }
+            let last_own_text = messages
+                .iter()
+                .rev()
+                .find(|message| bubble::is_editable(message))
+                .map(|message| (message.id, message.text.as_str()));
             let composer = Composer {
                 conversation,
                 draft,
                 dialogs: &chat.dialogs,
                 grab_focus,
+                editing: &mut chat.editing,
+                replying: &mut chat.replying,
+                last_own_text,
             };
-            let has_focus = composer::show(ui, composer, commands);
-            if has_focus && grab_focus {
+            let output = composer::show(ui, composer, commands);
+            if output.had_focus && grab_focus {
                 chat.pending_focus = None;
+            }
+            if let Some(id) = output.edit_started {
+                chat.search.reveal(id);
             }
         });
 
@@ -374,6 +419,7 @@ pub fn show(
                     .or_else(|| slots.get(slots.len() / 2))
                     .map(|slot| messages[slot.index].id);
                 handle_pointer(ui, chat, messages, &slots);
+                handle_swipe_to_reply(ui, chat, messages, &slots);
             });
             if let Some(&(received, expected)) = state.history_sync.get(&conversation) {
                 let progress = sync_hint::SyncProgress { received, expected };
@@ -1122,6 +1168,14 @@ fn scroll_sign(delta: f32) -> i8 {
 
 fn row_stamp(message: &MessageView) -> u64 {
     let mut stamp = message.text.len() as u64;
+    if message.edited {
+        // The label widens the time line, and new text of the same length wraps differently.
+        stamp ^= 1u64 << 61;
+        stamp ^= message
+            .text
+            .bytes()
+            .fold(0u64, |hash, byte| (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(0x2545_F491_4F6C_DD1D));
+    }
     if message.reactions.mine.is_some() {
         stamp |= 1u64 << 62;
     }
@@ -1609,6 +1663,20 @@ fn apply_action(
             });
         }
         Action::ToggleSelect => chat.toggle(message.id),
+        Action::Reply => {
+            chat.reply_request = Some(message.id);
+            ui.ctx().request_repaint();
+        }
+        Action::JumpTo(target) => {
+            // Only a message that is loaded can be scrolled to.
+            if messages.iter().any(|loaded| loaded.id == target) {
+                chat.search.reveal(target);
+            }
+        }
+        Action::Edit => {
+            chat.edit_request = Some((message.id, message.text.clone()));
+            ui.ctx().request_repaint();
+        }
         Action::Copy => ui.ctx().copy_text(message.text.clone()),
         Action::SaveAs => {
             let Some(attachment) = &message.attachment else {
@@ -1629,6 +1697,59 @@ fn apply_action(
             };
             open_delete_dialog(chat, messages, ids);
         }
+    }
+}
+
+/// Who the banner says we answer: the group member, the contact, or ourselves.
+fn reply_author(message: &MessageView, chat_name: &str) -> String {
+    match (&message.sender, message.direction) {
+        (Some(sender), _) => sender.display_name.clone(),
+        (None, Direction::Incoming) => chat_name.to_owned(),
+        (None, Direction::Outgoing) => "yourself".to_owned(),
+    }
+}
+
+/// What the banner shows of the quoted message: its first line, or the file name.
+fn quote_snippet(message: &MessageView) -> String {
+    match &message.attachment {
+        Some(file) => Body::File {
+            name: file.name.clone(),
+            data: Vec::new(),
+        }
+        .snippet(),
+        None => Body::Text(message.text.clone()).snippet(),
+    }
+}
+
+/// Fingers must travel this far sideways (and mostly sideways) to count as a swipe to reply.
+const SWIPE_REPLY_DISTANCE: f32 = 64.0;
+const SWIPE_HORIZONTAL_DOMINANCE: f32 = 2.0;
+
+/// Touch: a swipe to the left over a message answers it, like Telegram.
+fn handle_swipe_to_reply(ui: &egui::Ui, chat: &mut ChatView, messages: &[MessageView], slots: &[RowSlot]) {
+    if !touch::is_touch_device() || chat.is_selecting() {
+        chat.swipe = None;
+        return;
+    }
+    let (pressed, released, position) = ui.input(|input| {
+        (input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.latest_pos())
+    });
+    let Some(position) = position else { return };
+    if pressed && ui.clip_rect().contains(position) {
+        chat.swipe = slots
+            .iter()
+            .find(|slot| slot.hit_area.contains(position))
+            .map(|slot| (slot.index, position));
+    }
+    if !released {
+        return;
+    }
+    let Some((index, origin)) = chat.swipe.take() else { return };
+    let moved = position - origin;
+    let swiped = -moved.x >= SWIPE_REPLY_DISTANCE && -moved.x >= moved.y.abs() * SWIPE_HORIZONTAL_DOMINANCE;
+    if swiped && let Some(message) = messages.get(index) {
+        chat.reply_request = Some(message.id);
+        ui.ctx().request_repaint();
     }
 }
 
@@ -1686,6 +1807,8 @@ mod tests {
                 sent_at_ms: 1_700_000_000_000 + u64::from(index) * 60_000,
                 status: DeliveryStatus::Delivered,
                 sender: None,
+                edited: false,
+                reply: None,
                 system: false,
             })
             .collect();
@@ -2075,6 +2198,8 @@ mod tests {
                 sent_at_ms: 1_700_000_000_000 + u64::from(index) * 60_000,
                 status: DeliveryStatus::Delivered,
                 sender: None,
+                edited: false,
+                reply: None,
                 system: false,
             })
             .collect();
@@ -2128,6 +2253,8 @@ mod tests {
                 sent_at_ms: 1_700_000_000_000 + u64::from(index) * 60_000,
                 status: DeliveryStatus::Delivered,
                 sender: None,
+                edited: false,
+                reply: None,
                 system: false,
             })
             .collect();
@@ -2161,6 +2288,8 @@ mod tests {
                 sent_at_ms: 1_700_000_000_000 + u64::from(index) * 60_000,
                 status: DeliveryStatus::Delivered,
                 sender: None,
+                edited: false,
+                reply: None,
                 system: false,
             });
         }
@@ -2179,6 +2308,8 @@ mod tests {
             sent_at_ms: 1_700_000_000_000 + 30 * 60_000,
             status: DeliveryStatus::Delivered,
             sender: None,
+            edited: false,
+            reply: None,
             system: false,
         });
         for index in 0..4u8 {
@@ -2192,6 +2323,8 @@ mod tests {
                 sent_at_ms: 1_700_000_000_000 + 40 * 60_000 + u64::from(index) * 60_000,
                 status: DeliveryStatus::Delivered,
                 sender: None,
+                edited: false,
+                reply: None,
                 system: false,
             });
         }
@@ -2253,6 +2386,8 @@ mod tests {
                 sent_at_ms: 1_700_000_000_000 + u64::from(index) * 1_000,
                 status: DeliveryStatus::Delivered,
                 sender: None,
+                edited: false,
+                reply: None,
                 system: false,
             })
             .collect()

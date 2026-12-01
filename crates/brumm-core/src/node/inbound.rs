@@ -10,7 +10,7 @@
 use anyhow::Result;
 use iroh::EndpointId;
 
-use super::{Node, commands::message_view};
+use super::Node;
 use crate::{
     api::{ConversationId, DeliveryStatus, Direction, Event, Trust},
     clock::now_ms,
@@ -137,6 +137,10 @@ impl Node {
             (Payload::ReactionSync { contact, reaction }, true) => {
                 self.receive_reaction(contact, reaction, true)?
             }
+            (Payload::Edit(edit), false) => self.receive_edit(owner, edit, false)?,
+            (Payload::EditSync { contact, edit }, true) => {
+                self.receive_edit(contact, edit, true)?
+            }
             (Payload::Avatar(avatar), from_own) => self.receive_avatar(owner, avatar, from_own)?,
             (Payload::History(items), true) => self.receive_history(items)?,
             (Payload::HistoryManifest(counts), true) => self.receive_history_manifest(counts)?,
@@ -184,12 +188,12 @@ impl Node {
             DeliveryStatus::Delivered,
             Some(now_ms()),
         )? {
-            self.events.emit(Event::MessageAdded(message_view(
+            self.emit_message_added(
                 conversation,
                 &message,
                 Direction::Incoming,
                 DeliveryStatus::Delivered,
-            )));
+            )?;
         }
         Ok(true)
     }
@@ -207,12 +211,12 @@ impl Node {
             DeliveryStatus::Delivered,
             None,
         )? {
-            self.events.emit(Event::MessageAdded(message_view(
+            self.emit_message_added(
                 conversation,
                 &message,
                 Direction::Outgoing,
                 DeliveryStatus::Delivered,
-            )));
+            )?;
         }
         Ok(true)
     }

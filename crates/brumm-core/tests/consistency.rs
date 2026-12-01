@@ -94,6 +94,33 @@ async fn a_lost_delete_is_repaired_and_never_undone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lost_edit_is_repaired_by_the_consistency_check() {
+    let (mut laptop, mut phone, notes) = linked_pair("lost-edit", None).await;
+    let id = laptop.send_text(notes, "teh note").await;
+    phone.wait_texts(notes, &["teh note"]).await;
+    laptop.delivered(id).await;
+
+    let phone_offline = phone.stop().await;
+    laptop.send(Command::EditMessage {
+        conversation: ConversationId::Direct(notes),
+        id,
+        text: "the note".into(),
+    });
+    laptop
+        .expect(|event| matches!(event, Event::MessageEdited { .. }).then_some(()))
+        .await;
+    let laptop_offline = laptop.stop().await;
+    assert_eq!(laptop_offline.sql("DELETE FROM outbox"), 1, "the EditSync");
+
+    let mut laptop = laptop_offline.start();
+    let mut phone = phone_offline.start();
+    phone.wait_texts(notes, &["the note"]).await;
+    assert!(phone.conversation(notes).await[0].edited);
+    tokio::time::sleep(TEST_RECONCILE_INTERVAL * SETTLE_ROUNDS).await;
+    assert_eq!(texts(&laptop.conversation(notes).await), ["the note"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_lost_its_sessions_still_gets_queued_notes() {
     let (mut laptop, mut phone, notes) = linked_pair("lost-session", None).await;
     // Messages both ways, so the laptop encrypts with normal (not pre-key) Olm messages.

@@ -7,7 +7,10 @@
 
 use std::sync::Arc;
 
-use brumm_core::api::{DeliveryStatus, Direction, MessageView, ReactionsView};
+use brumm_core::{
+    api::{DeliveryStatus, Direction, MessageView, ReactionsView, ReplyState, ReplyView},
+    wire::MessageId,
+};
 use egui::{Align2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::{
@@ -26,6 +29,8 @@ const META_FONT_SIZE: f32 = 12.0;
 const BODY_FONT_SIZE: f32 = 15.0;
 const CARD_NAME_FONT_SIZE: f32 = 15.0;
 const META_GAP: f32 = 10.0;
+/// Shown before the time of a message whose text was replaced.
+const EDITED_LABEL: &str = "edited";
 /// Fraction of a tick's width by which the second "delivered" tick is shifted over the first.
 const DOUBLE_TICK_SHIFT: f32 = 0.45;
 /// The pending clock icon: edge length as a share of the meta font size, and the gap before it.
@@ -80,6 +85,12 @@ pub enum Action {
     ToggleSelect,
     Copy,
     SaveAs,
+    /// Answer this message: the composer shows what is quoted.
+    Reply,
+    /// A click on a quote: scroll to the original.
+    JumpTo(MessageId),
+    /// Edit the text in the composer (own text messages only).
+    Edit,
     Delete,
 }
 
@@ -145,6 +156,9 @@ pub(crate) fn estimated_height(message: &MessageView, column_width: f32) -> (f32
     };
     if message.reactions.mine.is_some() || message.reactions.theirs.is_some() {
         inner += CHIPS_TOP_GAP + CHIP_HEIGHT;
+    }
+    if message.reply.is_some() {
+        inner += QUOTE_BLOCK_HEIGHT + QUOTE_GAP;
     }
     (inner + theme::BUBBLE_PADDING.y * 2.0, line_starts)
 }
@@ -243,7 +257,16 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
     let is_image = content
         .as_ref()
         .is_some_and(|content| matches!(content, Content::Image { .. }));
-    let body = match &content {
+    let quote = message
+        .reply
+        .as_ref()
+        .map(|reply| layout_quote(ui, reply, max_inner_width, outgoing));
+    let quote_height = if quote.is_some() {
+        QUOTE_BLOCK_HEIGHT + QUOTE_GAP
+    } else {
+        0.0
+    };
+    let mut body = match &content {
         Some(content) => body_block(content),
         None => Block {
             size: egui::vec2(
@@ -254,9 +277,14 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
             last_row_width: max_inner_width,
         },
     };
+    if let Some(quote) = &quote {
+        body.size.x = body.size.x.max(quote.width);
+    }
     let chip_layout = layout_chips(ui, chips(&message.reactions), max_inner_width);
     let layout = bubble_layout(&body, &chip_layout, meta.size, max_inner_width, is_image);
-    let bubble_size = layout.bubble_size;
+    let bubble_size = layout.bubble_size + egui::vec2(0.0, quote_height);
+    // Everything below the quote starts this much lower.
+    let content_padding = layout.padding + egui::vec2(0.0, quote_height);
 
     let (row, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), bubble_size.y),
@@ -309,13 +337,13 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
         paint_tail(ui, rect, theme::OUTGOING_BUBBLE);
     }
     let painted = match content {
-        Some(content) => paint_content(ui, rect, content, layout.padding),
+        Some(content) => paint_content(ui, rect, content, content_padding),
         None => paint_windowed_text(
             ui,
             &message.text,
             line_starts,
             rect,
-            layout.padding,
+            content_padding,
             max_inner_width,
         ),
     };
@@ -325,9 +353,12 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
     let chips_origin = rect.min
         + egui::vec2(
             layout.padding.x + layout.chips_inset_x,
-            layout.padding.y + body.size.y + CHIPS_TOP_GAP,
+            content_padding.y + body.size.y + CHIPS_TOP_GAP,
         );
     paint_chips(ui, chips_origin, chip_layout, inputs, &mut actions);
+    if let (Some(quote), Some(reply)) = (quote, message.reply.as_ref()) {
+        paint_quote(ui, rect, layout.padding, inputs, quote, reply, outgoing, &mut actions);
+    }
     let plain_click = ui.input(|input| !input.modifiers.command && !input.modifiers.shift);
     let link_clickable = painted.link.is_some() && plain_click && !inputs.selection_mode;
     if response.double_clicked() && !link_clickable && !inputs.selection_mode {
@@ -375,6 +406,10 @@ fn context_menu(
     }
     reaction_bar(ui, &message.reactions, actions);
     ui.separator();
+    if !message.system && ui.button("Reply").clicked() {
+        actions.push(Action::Reply);
+        ui.close();
+    }
     if !message.text.is_empty() && ui.button("Copy text").clicked() {
         actions.push(Action::Copy);
         ui.close();
@@ -388,6 +423,10 @@ fn context_menu(
         .clicked()
     {
         actions.push(Action::ToggleSelect);
+        ui.close();
+    }
+    if is_editable(message) && ui.button("Edit").clicked() {
+        actions.push(Action::Edit);
         ui.close();
     }
     ui.separator();
@@ -993,8 +1032,106 @@ fn is_pending(message: &MessageView) -> bool {
     message.direction == Direction::Outgoing && message.status == DeliveryStatus::Pending
 }
 
+const QUOTE_NAME_SIZE: f32 = 13.0;
+const QUOTE_TEXT_SIZE: f32 = 13.0;
+const QUOTE_PAD_X: f32 = 8.0;
+const QUOTE_PAD_Y: f32 = 3.0;
+const QUOTE_BAR_WIDTH: f32 = 3.0;
+/// Two single lines (author, text) plus the vertical padding of the quote block.
+const QUOTE_BLOCK_HEIGHT: f32 = QUOTE_NAME_SIZE + QUOTE_TEXT_SIZE + 2.0 * QUOTE_PAD_Y + 6.0;
+const QUOTE_GAP: f32 = 4.0;
+const QUOTE_FILL_ALPHA: u8 = 28;
+const DELETED_QUOTE: &str = "Deleted message";
+const UNAVAILABLE_QUOTE_HINT: &str = "The original message is not available here";
+
+/// The two lines of a quote, laid out before the bubble is sized.
+struct Quote {
+    name: Option<Arc<Galley>>,
+    text: Arc<Galley>,
+    /// Width the block wants, bar and padding included.
+    width: f32,
+}
+
+fn one_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, max_width: f32) -> Arc<Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+    job.wrap.max_width = max_width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    ui.painter().layout_job(job)
+}
+
+fn layout_quote(ui: &egui::Ui, reply: &ReplyView, max_inner_width: f32, outgoing: bool) -> Quote {
+    let inner = (max_inner_width - QUOTE_BAR_WIDTH - QUOTE_PAD_X * 2.0).max(1.0);
+    let name_color = if outgoing { theme::TEXT } else { theme::ACCENT_LIGHT };
+    let text_color = if reply.state == ReplyState::Live { theme::TEXT } else { theme::MUTED_TEXT_ON_SELECTED };
+    let (name, text) = match reply.state {
+        ReplyState::Deleted => (None, DELETED_QUOTE),
+        _ => (Some(one_line(ui, &reply.author, QUOTE_NAME_SIZE, name_color, inner)), reply.text.as_str()),
+    };
+    let text = one_line(ui, text, QUOTE_TEXT_SIZE, text_color, inner);
+    let widest = name.as_ref().map_or(0.0, |name| name.size().x).max(text.size().x);
+    Quote {
+        name,
+        text,
+        width: QUOTE_BAR_WIDTH + QUOTE_PAD_X * 2.0 + widest,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_quote(
+    ui: &mut egui::Ui,
+    bubble: Rect,
+    padding: Vec2,
+    inputs: &Inputs,
+    quote: Quote,
+    reply: &ReplyView,
+    outgoing: bool,
+    actions: &mut Vec<Action>,
+) {
+    let size = egui::vec2(bubble.width() - padding.x * 2.0, QUOTE_BLOCK_HEIGHT);
+    let rect = Rect::from_min_size(bubble.min + padding, size);
+    let bar_color = if outgoing { theme::TEXT } else { theme::ACCENT };
+    let fill = Color32::from_white_alpha(QUOTE_FILL_ALPHA);
+    ui.painter().rect_filled(rect, QUOTE_BAR_WIDTH, fill);
+    let bar = Rect::from_min_size(rect.min, egui::vec2(QUOTE_BAR_WIDTH, rect.height()));
+    ui.painter().rect_filled(bar, QUOTE_BAR_WIDTH / 2.0, bar_color);
+    let mut origin = rect.min + egui::vec2(QUOTE_BAR_WIDTH + QUOTE_PAD_X, QUOTE_PAD_Y + 3.0);
+    if let Some(name) = quote.name {
+        let height = name.size().y;
+        ui.painter().galley(origin, name, theme::TEXT);
+        origin.y += height;
+    }
+    ui.painter().galley(origin, quote.text, theme::TEXT);
+
+    let jumpable = reply.state == ReplyState::Live && !inputs.selection_mode;
+    let sense = if jumpable { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, ui.scope_id().with(("quote", inputs.index)), sense);
+    if jumpable {
+        response.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            actions.push(Action::JumpTo(reply.id));
+        }
+    } else if reply.state == ReplyState::Unavailable {
+        response.on_hover_text(UNAVAILABLE_QUOTE_HINT);
+    }
+}
+
+/// Only our own text messages can be edited, never files or group system lines.
+pub(crate) fn is_editable(message: &MessageView) -> bool {
+    message.direction == Direction::Outgoing
+        && message.attachment.is_none()
+        && !message.system
+        && !message.text.is_empty()
+}
+
 fn meta_text(message: &MessageView) -> String {
     let time = time_fmt::clock(message.sent_at_ms);
+    let time = if message.edited {
+        format!("{EDITED_LABEL} {time}")
+    } else {
+        time
+    };
     let marker = status_marker(message);
     if marker.is_empty() {
         time
@@ -1237,6 +1374,63 @@ fn paint_tail(ui: &egui::Ui, bubble: Rect, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plain_message(reply: Option<ReplyView>) -> MessageView {
+        MessageView {
+            id: [1; 16],
+            conversation: brumm_core::api::ConversationId::Direct([2; 32]),
+            direction: Direction::Incoming,
+            text: "short".into(),
+            attachment: None,
+            reactions: ReactionsView::default(),
+            sent_at_ms: 1_700_000_000_000,
+            status: DeliveryStatus::Delivered,
+            edited: false,
+            reply,
+            sender: None,
+            system: false,
+        }
+    }
+
+    fn painted_height(message: &MessageView) -> f32 {
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let inputs = Inputs {
+                    index: 0,
+                    ends_group: false,
+                    attachment: None,
+                    selection_mode: false,
+                    selected: false,
+                    line_starts: &[],
+                };
+                height = show(ui, message, &inputs).row.height();
+            },
+        );
+        output.textures_delta.clear();
+        height
+    }
+
+    #[test]
+    fn a_quote_adds_its_block_to_the_estimate_and_to_the_painted_bubble() {
+        let quote = ReplyView {
+            id: [9; 16],
+            author: "Alice".into(),
+            text: "the original text, long enough to be cut off at the edge of the bubble ".repeat(4),
+            state: ReplyState::Live,
+        };
+        let (plain, quoted) = (plain_message(None), plain_message(Some(quote)));
+        let extra = QUOTE_BLOCK_HEIGHT + QUOTE_GAP;
+        let painted_extra = painted_height(&quoted) - painted_height(&plain);
+        assert!((painted_extra - extra).abs() < 0.5, "painted {painted_extra}, block {extra}");
+        let estimated_extra = estimated_height(&quoted, 600.0).0 - estimated_height(&plain, 600.0).0;
+        assert!((estimated_extra - extra).abs() < 0.5, "estimated {estimated_extra}, block {extra}");
+    }
 
     fn summary(reactions: &ReactionsView) -> Vec<(String, usize, bool)> {
         chips(reactions)

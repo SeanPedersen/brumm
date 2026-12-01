@@ -873,6 +873,8 @@ mod tests {
                 reactions: Default::default(),
                 sent_at_ms: 1_700_000_000_000,
                 status: DeliveryStatus::Delivered,
+                edited: false,
+                reply: None,
                 sender: None,
                 system: false,
             }],

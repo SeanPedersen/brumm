@@ -64,6 +64,16 @@ fn chat_pane(
         .frame(egui::Frame::new())
         .show(ui, |ui| match state.selected {
             Some(conversation) => {
+                // An edit never follows the user into another chat: its draft comes back.
+                if let Some(stale) = view
+                    .chat
+                    .editing
+                    .take_if(|editing| editing.conversation != conversation)
+                {
+                    let stale_chat = stale.conversation;
+                    stale.cancel(view.drafts.entry(stale_chat).or_default());
+                }
+                view.chat.replying.take_if(|replying| replying.conversation != conversation);
                 let draft = view.drafts.entry(conversation).or_default();
                 let back = chat::show(
                     ui,
@@ -284,6 +294,8 @@ mod tests {
             reactions: Default::default(),
             sent_at_ms: 1_700_000_000_000 + u64::from(index) * 3_600_000,
             status: DeliveryStatus::Delivered,
+            edited: false,
+            reply: None,
             sender: None,
             system: false,
         }

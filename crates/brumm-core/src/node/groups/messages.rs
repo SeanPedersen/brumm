@@ -97,7 +97,7 @@ impl Node {
             self.events.emit(Event::MessageAdded(view));
         }
         let payload = match message.body {
-            Body::Text(_) => GroupPayload::Chat(message.clone()),
+            Body::Text(_) | Body::Reply { .. } => GroupPayload::Chat(message.clone()),
             Body::File { name, data } => {
                 let key = random_secret();
                 let ciphertext = seal_with_key(&key, FILE_AAD, &data);
@@ -140,6 +140,28 @@ impl Node {
         if for_everyone {
             self.post_group_payload(&group, GroupPayload::Delete(removed), None)?;
         }
+        Ok(())
+    }
+
+    /// Edits one of our own text messages in a group. The tick goes back to pending and becomes
+    /// sent once the edit unit reached a neighbour or a relay (`net.rs`, tracked like a message).
+    pub(in crate::node) fn edit_group_message(&mut self, group: GroupId, id: MessageId, text: String) -> Result<()> {
+        let me = self.active_me()?.user_key();
+        let runtime = self.group(&group)?;
+        ensure!(runtime.is_active(), "you are no longer in this group");
+        ensure!(runtime.state().may_post(&me), "only admins can post in this group");
+        let conversation = Self::conversation_of(&group);
+        let Some(edit) = self.prepare_edit(&conversation, id, text)? else {
+            return Ok(());
+        };
+        self.announce_edit(&conversation, &edit, None)?;
+        self.store.set_status(&conversation, &id, DeliveryStatus::Pending)?;
+        self.events.emit(Event::MessageStatusChanged {
+            conversation,
+            id,
+            status: DeliveryStatus::Pending,
+        });
+        self.post_group_payload(&group, GroupPayload::Edit(edit), Some(id))?;
         Ok(())
     }
 
@@ -274,6 +296,18 @@ impl Node {
                 let removed = self.store.delete_messages(&conversation, &allowed, None)?;
                 if !removed.is_empty() {
                     self.events.emit(Event::MessagesDeleted { conversation, ids: removed });
+                    self.emit_preview(&conversation)?;
+                }
+                Ok(true)
+            }
+            GroupPayload::Edit(edit) => {
+                let by_author = self.store.message_sender(&conversation, &edit.message_id)? == Some(user);
+                if edit.is_valid() && by_author && self.store.apply_edit(&conversation, &edit, None)? {
+                    self.events.emit(Event::MessageEdited {
+                        conversation,
+                        id: edit.message_id,
+                        text: edit.text,
+                    });
                     self.emit_preview(&conversation)?;
                 }
                 Ok(true)

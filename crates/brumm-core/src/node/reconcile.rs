@@ -131,6 +131,14 @@ impl Node {
         for chunk in chunk_history(items) {
             self.enqueue_to_device(&entry, Payload::SyncMessages(chunk))?;
         }
+        for (conversation, ids) in &repair.edited {
+            let Some(contact) = conversation.direct() else {
+                continue;
+            };
+            for (_, edit) in self.store.edited_among(conversation, ids)? {
+                self.enqueue_to_device(&entry, Payload::EditSync { contact, edit })?;
+            }
+        }
         for (conversation, ids) in &repair.they_have {
             let Some(contact) = conversation.direct() else {
                 continue;

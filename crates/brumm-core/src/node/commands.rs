@@ -136,6 +136,21 @@ impl Node {
                 ids,
                 for_everyone,
             } => self.delete_messages(conversation, ids, for_everyone),
+            Command::SendReply {
+                conversation,
+                text,
+                reply_to,
+            } => self.send_reply(conversation, text, reply_to),
+            Command::EditMessage {
+                conversation: ConversationId::Group(group),
+                id,
+                text,
+            } => self.edit_group_message(group, id, text),
+            Command::EditMessage {
+                conversation,
+                id,
+                text,
+            } => self.edit_message(conversation, id, text),
             Command::SetAvatar { image } => self.set_avatar(image),
             Command::LoadAttachment {
                 conversation,
@@ -298,6 +313,38 @@ impl Node {
         }
     }
 
+    /// A text that answers `reply_to`, quoting what is stored of it now.
+    fn send_reply(&mut self, conversation: ConversationId, text: String, reply_to: MessageId) -> Result<()> {
+        let me = self.active_me()?.user_key();
+        let quote = self
+            .store
+            .quote_of(&conversation, &reply_to, &me)?
+            .context("the message you answer is gone")?;
+        let body = Body::Reply {
+            text: text.trim().to_owned(),
+            reply_to: quote,
+        };
+        self.send_any(conversation, body, None)
+    }
+
+    /// Tells the UI about a message just stored; a reply is read back so its quote is resolved.
+    pub(super) fn emit_message_added(
+        &mut self,
+        conversation: ConversationId,
+        message: &ChatMessage,
+        direction: Direction,
+        status: DeliveryStatus,
+    ) -> Result<()> {
+        let view = match message.body {
+            Body::Reply { .. } => self.store.message_view(&conversation, &message.id)?,
+            _ => None,
+        };
+        self.events.emit(Event::MessageAdded(
+            view.unwrap_or_else(|| message_view(conversation, message, direction, status)),
+        ));
+        Ok(())
+    }
+
     /// Sends a text or file message to a contact (and a transcript to our other devices).
     /// The conversation keyed by our own user key is the "Notes" chat: it only syncs to our devices.
     fn send_text(&mut self, conversation: ConversationId, id: MessageId, body: Body) -> Result<()> {
@@ -322,12 +369,7 @@ impl Node {
         };
         self.store
             .insert_message(&conversation, &message, Direction::Outgoing, status, None)?;
-        self.events.emit(Event::MessageAdded(message_view(
-            conversation,
-            &message,
-            Direction::Outgoing,
-            status,
-        )));
+        self.emit_message_added(conversation, &message, Direction::Outgoing, status)?;
         self.enqueue_to_user(
             &contact,
             message.id,
@@ -530,7 +572,7 @@ impl Node {
 }
 
 /// The contact of a 1:1 conversation (group conversations are routed before this).
-fn direct_only(conversation: ConversationId) -> Result<UserKey> {
+pub(super) fn direct_only(conversation: ConversationId) -> Result<UserKey> {
     conversation.direct().context("not a 1:1 conversation")
 }
 
@@ -556,7 +598,7 @@ pub(super) fn message_view(
     status: DeliveryStatus,
 ) -> MessageView {
     let (text, attachment) = match &message.body {
-        Body::Text(text) => (text.clone(), None),
+        Body::Text(text) | Body::Reply { text, .. } => (text.clone(), None),
         Body::File { name, data } => (
             String::new(),
             Some(AttachmentView {
@@ -574,6 +616,8 @@ pub(super) fn message_view(
         reactions: ReactionsView::default(),
         sent_at_ms: message.sent_at_ms,
         status,
+        edited: false,
+        reply: None,
         sender: None,
         system: false,
     }
