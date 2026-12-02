@@ -112,6 +112,11 @@ Wayland compositors ignore window icons set by the client: they match the window
 installed `brumm.desktop` and take its `Icon=`. Running straight from `target/` therefore shows the
 generic icon until the entry and icon are installed.
 
+macOS app (`/Applications/Brumm.app`, icon rendered from `icon.svg`; needs `brew install librsvg`):
+```sh
+scripts/mac-build.sh            # builds target/release/brumm (or `scripts/mac-build.sh dist`), bundles, signs ad-hoc, installs
+```
+
 ## Test
 ```sh
 cargo test                                                    # unit + local end-to-end (incl. in-memory Nostr relay)

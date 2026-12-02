@@ -363,6 +363,7 @@ cargo clippy -p brumm-app -p brumm-worker --target wasm32-unknown-unknown
 cargo run -- --profile alice                 # separate data dir per profile
 cargo run -- --profile bob                   # 2nd instance to chat locally
 scripts/install-desktop.sh [binary]          # user-level desktop entry + hicolor icon + copy to ~/.local/bin/brumm
+scripts/mac-build.sh [release|dist]          # macOS: build + Brumm.app bundle (Info.plist, .icns, ad-hoc sign) → /Applications
 deploy/deploy.sh                             # web client: trunk --release, rsync, docker compose on the host
 ```
 **Web deploy** (`deploy/`): a static Caddy container (`docker-compose.yml`, `Caddyfile`) joins an
