@@ -347,13 +347,12 @@ impl Node {
     }
 
     fn receive_history(&mut self, items: Vec<HistoryItem>) -> Result<bool> {
-        self.note_history_chunk(&items)?;
         self.insert_history(items)?;
         Ok(true)
     }
 
-    /// Stores history items from an own device; returns the ones refused because they were
-    /// deleted here.
+    /// Stores history items from an own device (initial chunks or reconcile repairs) and updates
+    /// the history sync progress; returns the ones refused because they were deleted here.
     pub(super) fn insert_history(&mut self, items: Vec<HistoryItem>) -> Result<Vec<HistoryItem>> {
         let mut refused = Vec::new();
         let mut changed = Vec::new();
@@ -388,6 +387,7 @@ impl Node {
             }
             self.events.emit(Event::ConversationsChanged(changed));
         }
+        self.refresh_history_sync()?;
         Ok(refused)
     }
 }

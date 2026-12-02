@@ -54,7 +54,9 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   devices (`enqueue_to_user` skips our own key). Exempt from 60-day pruning, and history sync to a new device sends it in full (other chats: last 60 days).
   Linking sends a `HistoryManifest` first; history chunks go one chat at a time, most recent chat first, newest messages
   first. The outbox keeps queue order (≤ 2 in flight per device, next on ack). The new device shows a per-chat
-  "Syncing history… n of m" hint (`ui/sync_hint.rs`, progress persisted in `meta`).
+  "Syncing history… n of m" hint (`ui/sync_hint.rs`; the manifest is kept in `meta`, schema v15). Progress counts what the store
+  holds per chat (messages + delete tombstones, `Store::messages_held`), not chunks: a chunk that fails on the way is repaired by the
+  reconcile as `SyncMessages`, which must count too.
   Request timeouts grow with frame size (`MIN_TRANSFER_BYTES_PER_SEC`): a multi-MB file over an iroh relay (always the case for
   the browser) needs far more than the 10 s base.
 - **Browser build (#2, in progress):** the same egui UI on a canvas (`eframe::WebRunner`, built with

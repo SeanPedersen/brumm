@@ -1,9 +1,10 @@
 //! Progress of the initial history sync, both sides.
 //!
 //! The linking device sends a [`Payload::HistoryManifest`] (messages per conversation) ahead of
-//! the history chunks. The new device counts what arrives per conversation, keeps the counts in
-//! the store across restarts, and reports the chats still incomplete via [`Event::HistorySync`].
-//! Chunks are delivered independently, so the manifest may arrive after some of them.
+//! the history chunks. The new device keeps the manifest across restarts and reports the chats
+//! still incomplete via [`Event::HistorySync`]. Progress is what the store holds per chat, not a
+//! count of chunks: chunks can fail on the way, and the own-device reconcile then delivers their
+//! messages as `SyncMessages` instead. The manifest may also arrive after some chunks.
 //!
 //! Priority: chunks are queued one conversation at a time, the most recently active first, and
 //! newest messages first within it. Delivery keeps that order, so the chats on top of the list
@@ -15,7 +16,6 @@ use super::Node;
 use crate::{
     api::{ConversationId, Event, HistorySyncView},
     identity::UserKey,
-    store::HistorySyncState,
     wire::{HistoryCount, HistoryItem, chunk_history},
 };
 
@@ -63,75 +63,62 @@ pub(super) fn prioritized_chunks(mut items: Vec<HistoryItem>) -> Vec<Vec<History
 pub(super) fn count_per_contact(items: &[HistoryItem]) -> Vec<HistoryCount> {
     let mut counts: Vec<HistoryCount> = Vec::new();
     for item in items {
-        add(&mut counts, &item.contact, 1);
+        match counts.iter_mut().find(|count| count.contact == item.contact) {
+            Some(count) => count.messages = count.messages.saturating_add(1),
+            None => counts.push(HistoryCount {
+                contact: item.contact,
+                messages: 1,
+            }),
+        }
     }
     counts
 }
 
-fn add(counts: &mut Vec<HistoryCount>, contact: &UserKey, messages: u32) {
-    match counts.iter_mut().find(|count| &count.contact == contact) {
-        Some(count) => count.messages = count.messages.saturating_add(messages),
-        None => counts.push(HistoryCount {
-            contact: *contact,
-            messages,
-        }),
-    }
-}
-
-/// Chats with a known total that are not complete yet. `None` until the manifest arrived.
-fn pending(state: &HistorySyncState) -> Option<Vec<HistorySyncView>> {
-    let expected = state.expected.as_ref()?;
-    Some(
-        expected
-            .iter()
-            .filter_map(|total| {
-                let received = state
-                    .received
-                    .iter()
-                    .find(|count| count.contact == total.contact)
-                    .map_or(0, |count| count.messages);
-                (received < total.messages).then_some(HistorySyncView {
-                    conversation: ConversationId::Direct(total.contact),
-                    received,
-                    expected: total.messages,
-                })
+/// Chats of the manifest that hold fewer messages here than announced.
+fn pending(expected: &[HistoryCount], held: &[HistoryCount]) -> Vec<HistorySyncView> {
+    expected
+        .iter()
+        .filter_map(|total| {
+            let received = held
+                .iter()
+                .find(|count| count.contact == total.contact)
+                .map_or(0, |count| count.messages);
+            (received < total.messages).then_some(HistorySyncView {
+                conversation: ConversationId::Direct(total.contact),
+                received,
+                expected: total.messages,
             })
-            .collect(),
-    )
+        })
+        .collect()
 }
 
 impl Node {
     pub(super) fn receive_history_manifest(&mut self, counts: Vec<HistoryCount>) -> Result<bool> {
-        let mut state = self.store.history_sync()?.unwrap_or_default();
-        state.expected = Some(counts);
-        self.save_history_sync(state)?;
+        self.store.set_history_expected(Some(&counts))?;
+        self.refresh_history_sync()?;
         Ok(true)
     }
 
-    /// Counts a processed chunk (every item, also duplicates, so totals match the manifest).
-    pub(super) fn note_history_chunk(&mut self, items: &[HistoryItem]) -> Result<()> {
-        let mut state = self.store.history_sync()?.unwrap_or_default();
-        for count in count_per_contact(items) {
-            add(&mut state.received, &count.contact, count.messages);
-        }
-        self.save_history_sync(state)
-    }
-
-    /// Re-announces an unfinished sync after a restart.
-    pub(super) fn emit_history_sync(&self) -> Result<()> {
-        if let Some(chats) = self.store.history_sync()?.as_ref().and_then(pending) {
-            self.events.emit(Event::HistorySync(chats));
-        }
-        Ok(())
-    }
-
-    /// Stores the state, or drops it once every expected chat is complete.
-    fn save_history_sync(&mut self, state: HistorySyncState) -> Result<()> {
-        let Some(chats) = pending(&state) else {
-            return self.store.set_history_sync(Some(&state));
+    /// Reports the chats still incomplete, or drops the manifest once every chat is complete.
+    /// Runs at startup and after history items arrived (initial chunks or reconcile repairs).
+    pub(super) fn refresh_history_sync(&mut self) -> Result<()> {
+        let Some(expected) = self.store.history_expected()? else {
+            return Ok(());
         };
-        let done = chats.is_empty();
-        self.store.set_history_sync((!done).then_some(&state))?;
+        let held = expected
+            .iter()
+            .map(|total| {
+                let conversation = ConversationId::Direct(total.contact);
+                Ok(HistoryCount {
+                    contact: total.contact,
+                    messages: self.store.messages_held(&conversation)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let chats = pending(&expected, &held);
+        if chats.is_empty() {
+            self.store.set_history_expected(None)?;
+        }
         self.events.emit(Event::HistorySync(chats));
         Ok(())
     }
@@ -177,22 +164,17 @@ mod tests {
     }
 
     #[test]
-    fn pending_waits_for_the_manifest_and_drops_complete_chats() {
-        let mut state = HistorySyncState {
-            expected: None,
-            received: vec![count(1, 3)],
-        };
-        assert_eq!(pending(&state), None);
-        state.expected = Some(vec![count(1, 3), count(2, 5)]);
+    fn pending_lists_chats_holding_fewer_messages_than_announced() {
+        let expected = [count(1, 3), count(2, 5)];
         assert_eq!(
-            pending(&state),
-            Some(vec![HistorySyncView {
+            pending(&expected, &[count(1, 3), count(2, 1)]),
+            vec![HistorySyncView {
                 conversation: ConversationId::Direct([2; 32]),
-                received: 0,
+                received: 1,
                 expected: 5,
-            }])
+            }]
         );
-        add(&mut state.received, &[2; 32], 5);
-        assert_eq!(pending(&state), Some(Vec::new()));
+        // Messages that came another way (live, reconcile) count as well.
+        assert_eq!(pending(&expected, &[count(1, 4), count(2, 5)]), Vec::new());
     }
 }

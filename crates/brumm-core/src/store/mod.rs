@@ -30,12 +30,13 @@ use crate::{
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
 /// tables, [`groups::GROUP_SCHEMA`]; v11 adds `group_pending_logs` and
-/// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`).
+/// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`; v15 keeps only the manifest in the history sync row, see
+/// [`upgrade_history_sync`]).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -259,14 +260,6 @@ const SEQ_COLUMN_INDEX: usize = 9;
 const SENDER_COLUMNS: &str = "sender, (SELECT display_name FROM group_members
     WHERE group_members.group_id = substr(messages.conversation, 2) AND group_members.user_key = messages.sender), edited_at_ms";
 
-/// Initial history sync on a freshly linked device. `expected` comes from the linking device's
-/// manifest; chunks may arrive before it, so `received` is counted regardless.
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct HistorySyncState {
-    pub expected: Option<Vec<HistoryCount>>,
-    pub received: Vec<HistoryCount>,
-}
-
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
@@ -310,6 +303,7 @@ impl Store {
                 "INTEGER NOT NULL DEFAULT 0",
             )?;
             add_arrival_order(&tx)?;
+            upgrade_history_sync(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -410,24 +404,30 @@ impl Store {
         set_meta(&self.db, META_LAST_OPENED, &conversation.to_stored())
     }
 
-    /// Progress of the initial history sync (only on a freshly linked device, until complete).
-    pub fn history_sync(&self) -> Result<Option<HistorySyncState>> {
+    /// Messages per chat announced by the linking device's manifest, kept on a freshly linked
+    /// device until its initial history sync is complete.
+    pub fn history_expected(&self) -> Result<Option<Vec<HistoryCount>>> {
         get_meta(&self.db, META_HISTORY_SYNC)?
-            .map(|bytes| wire::decode(&bytes).context("history sync state"))
+            .map(|bytes| wire::decode(&bytes).context("history sync manifest"))
             .transpose()
     }
 
-    pub fn set_history_sync(&self, state: Option<&HistorySyncState>) -> Result<()> {
-        match state {
-            Some(state) => set_meta(&self.db, META_HISTORY_SYNC, &wire::encode(state)),
-            None => {
-                self.db.execute(
-                    "DELETE FROM meta WHERE key = ?1",
-                    params![META_HISTORY_SYNC],
-                )?;
-                Ok(())
-            }
+    pub fn set_history_expected(&self, counts: Option<&[HistoryCount]>) -> Result<()> {
+        match counts {
+            Some(counts) => set_meta(&self.db, META_HISTORY_SYNC, &wire::encode(&counts)),
+            None => delete_meta(&self.db, META_HISTORY_SYNC),
         }
+    }
+
+    /// Messages of a conversation that reached this device by any path: the stored ones plus
+    /// the deleted ones (a deleted message is refused when it arrives again).
+    pub fn messages_held(&self, conversation: &ConversationId) -> Result<u32> {
+        Ok(self.db.query_row(
+            "SELECT (SELECT COUNT(*) FROM messages WHERE conversation = ?1)
+                  + (SELECT COUNT(*) FROM deleted_messages WHERE conversation = ?1)",
+            params![conversation.to_stored()],
+            |row| row.get(0),
+        )?)
     }
 
     // ── invites ─────────────────────────────────────────────────────────────
@@ -1656,6 +1656,21 @@ fn add_arrival_order(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v15: the history sync row held the manifest followed by per-chat chunk counts. Progress is
+/// now counted from the stored messages, so only the manifest is kept.
+fn upgrade_history_sync(db: &Connection) -> Result<()> {
+    let Some(bytes) = get_meta(db, META_HISTORY_SYNC)? else {
+        return Ok(());
+    };
+    let manifest = postcard::take_from_bytes::<Option<Vec<HistoryCount>>>(&bytes)
+        .ok()
+        .and_then(|(manifest, _chunk_counts)| manifest);
+    match manifest {
+        Some(counts) => set_meta(db, META_HISTORY_SYNC, &wire::encode(&counts)),
+        None => delete_meta(db, META_HISTORY_SYNC),
+    }
+}
+
 fn add_column_if_missing(db: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
     if !has_column(db, table, column)? {
         db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
@@ -1668,6 +1683,11 @@ fn set_meta(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
         params![key, value],
     )?;
+    Ok(())
+}
+
+fn delete_meta(db: &Connection, key: &str) -> Result<()> {
+    db.execute("DELETE FROM meta WHERE key = ?1", params![key])?;
     Ok(())
 }
 
@@ -2448,6 +2468,34 @@ mod tests {
         let page = store.conversation_page_after(&chat, None, None).unwrap();
         let ids: Vec<u8> = page.messages.iter().map(|m| m.id[0]).collect();
         assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_v14_history_sync_row_keeps_only_its_manifest() {
+        let store = Store::open_in_memory().unwrap();
+        let count = |contact: u8, messages: u32| HistoryCount {
+            contact: [contact; 32],
+            messages,
+        };
+        let legacy = (Some(vec![count(1, 2969), count(2, 13)]), vec![count(1, 47)]);
+        set_meta(&store.db, META_HISTORY_SYNC, &wire::encode(&legacy)).unwrap();
+        store.db.pragma_update(None, "user_version", 14).unwrap();
+
+        let store = Store::init(store.db).unwrap();
+        assert_eq!(
+            store.history_expected().unwrap(),
+            Some(vec![count(1, 2969), count(2, 13)])
+        );
+    }
+
+    #[test]
+    fn held_messages_include_deleted_ones() {
+        let store = Store::open_in_memory().unwrap();
+        let chat = direct(5);
+        insert(&store, &chat, &text(1, 100), Direction::Incoming);
+        insert(&store, &chat, &text(2, 200), Direction::Incoming);
+        store.delete_messages(&chat, &[[1; 16]], None).unwrap();
+        assert_eq!(store.messages_held(&chat).unwrap(), 2);
     }
 
     #[test]
