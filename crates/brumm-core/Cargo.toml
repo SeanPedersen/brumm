@@ -38,7 +38,7 @@ universal-time = "0.3.1"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, features = ["default"] }
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 # Tests reach into a stopped node's database to simulate lost envelopes and sessions.
 rusqlite.workspace = true

@@ -41,8 +41,8 @@ blake3 = "1.8.7"
 data-encoding = "2.11.1"
 directories = "6.0.0"
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-eframe = "0.37.0"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter"] }
+eframe = { version = "0.37.0", default-features = false }
 egui = "0.37.0"
 qrcode = { version = "0.14.1", default-features = false }
 jiff = "1.0.1"
