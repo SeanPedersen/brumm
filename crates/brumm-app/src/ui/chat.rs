@@ -120,7 +120,8 @@ pub struct ChatView {
     /// Off-screen rows keep an estimate and are measured only when they scroll into view.
     rows: Vec<CachedRow>,
     rows_chat: Option<ConversationId>,
-    /// Column width the cached heights were estimated for, in whole pixels.
+    /// Column width the unmeasured heights are estimated for, in whole pixels. Measured rows may
+    /// still carry the height of an earlier width until they are painted again.
     rows_width: i32,
     /// Scroll offset and bottom state of the last frame, to keep the view still when messages
     /// appear or vanish above it (older pages, reloads).
@@ -167,7 +168,8 @@ struct CachedRow {
     separator: f32,
     /// Visual-line byte offsets for a long note. Empty for an ordinary message.
     line_starts: Vec<u32>,
-    /// True after this row has been laid out, so `height` is no longer an estimate.
+    /// True after this row has been laid out at least once. Its height is kept across a resize
+    /// until the row is painted again, so the list geometry does not jump.
     measured: bool,
 }
 
@@ -346,7 +348,9 @@ pub fn show(
                 // A chat opens at its newest message.
                 chat.was_at_bottom = true;
             }
-            let anchor_shift = anchor_shift(chat, conversation, messages);
+            let column_width =
+                (ui.available_width() - COLUMN_PADDING_LEFT - COLUMN_PADDING_RIGHT).max(1.0);
+            let anchor_shift = anchor_shift(chat, conversation, messages, column_width);
             let mut scroll_area = egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .animated(false)
@@ -367,8 +371,6 @@ pub fn show(
             let keep_bottom = resized && chat.was_at_bottom;
             let output = scroll_area.show_viewport(ui, |ui, viewport| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let column_width =
-                    (ui.available_width() - COLUMN_PADDING_LEFT - COLUMN_PADDING_RIGHT).max(1.0);
                 sync_row_heights(chat, conversation, messages, column_width);
                 let rows_height: f32 = chat.rows.iter().map(|row| row.height).sum();
                 let total_height = LIST_PADDING_TOP + rows_height + LIST_PADDING_BOTTOM;
@@ -671,15 +673,20 @@ fn request_older(
     }
 }
 
-/// How far the content above the first still-present message moved since the last frame
-/// (older messages prepended, or rows above it removed). Rebuilds the row cache with the last
-/// frame's width so the shift is known before the list is laid out.
+/// How far the content above the message being read moved since the last frame (older messages
+/// prepended, rows above it removed, or the column width changed its wrapping). Rebuilds the row
+/// cache at `column_width` so the shift is known before the list is laid out.
 fn anchor_shift(
     chat: &mut ChatView,
     conversation: ConversationId,
     messages: &[MessageView],
+    column_width: f32,
 ) -> f32 {
-    if chat.rows_chat != Some(conversation) || chat.rows.is_empty() || rows_match(chat, messages) {
+    if chat.rows_chat != Some(conversation) || chat.rows.is_empty() {
+        return 0.0;
+    }
+    let width_changed = chat.rows_width != column_width.round() as i32;
+    if !width_changed && rows_match(chat, messages) {
         return 0.0;
     }
     let new_index: HashMap<MessageId, usize> = messages
@@ -687,12 +694,22 @@ fn anchor_shift(
         .enumerate()
         .map(|(index, message)| (message.id, index))
         .collect();
-    let Some((old_position, anchor)) = chat
-        .rows
-        .iter()
-        .position(|row| new_index.contains_key(&row.id))
-        .map(|position| (position, chat.rows[position].id))
-    else {
+    // Anchor on the message in the middle of the view: when just the width changes, all rows
+    // above it change height, so the topmost row would not move at all.
+    let anchor_row = chat
+        .view_anchor
+        .filter(|anchor| new_index.contains_key(anchor))
+        .and_then(|anchor| {
+            let position = chat.rows.iter().position(|row| row.id == anchor)?;
+            Some((position, anchor))
+        })
+        .or_else(|| {
+            chat.rows
+                .iter()
+                .position(|row| new_index.contains_key(&row.id))
+                .map(|position| (position, chat.rows[position].id))
+        });
+    let Some((old_position, anchor)) = anchor_row else {
         return 0.0;
     };
     // The anchor's bubble, not its row top: its own day pill may turn into a gap.
@@ -700,7 +717,7 @@ fn anchor_shift(
         rows[..index].iter().map(|row| row.height).sum::<f32>() + rows[index].separator
     };
     let old_top = bubble_top(&chat.rows, old_position);
-    sync_row_heights(chat, conversation, messages, chat.rows_width as f32);
+    sync_row_heights(chat, conversation, messages, column_width);
     bubble_top(&chat.rows, new_index[&anchor]) - old_top
 }
 
@@ -1246,12 +1263,17 @@ fn sync_row_heights(
     column_width: f32,
 ) {
     let width = column_width.round() as i32;
-    if chat.rows_chat != Some(conversation) || chat.rows_width != width {
+    if chat.rows_chat != Some(conversation) {
         chat.rows.clear();
         chat.rows_chat = Some(conversation);
         chat.rows_width = width;
     }
+    let width_changed = chat.rows_width != width;
+    chat.rows_width = width;
     if rows_match(chat, messages) {
+        if width_changed {
+            reestimate_unmeasured_rows(chat, messages, column_width);
+        }
         return;
     }
     let mut previous: HashMap<MessageId, (CachedRow, Option<MessageId>)> = HashMap::new();
@@ -1274,6 +1296,19 @@ fn sync_row_heights(
                     cached.height = (cached.height - cached.separator + separator).max(1.0);
                     cached.separator = separator;
                 }
+                if width_changed {
+                    if cached.measured {
+                        // Keep the height laid out before the resize; the row is corrected when
+                        // it is painted again. Its line windows are stale at the new width.
+                        cached.line_starts.clear();
+                    } else {
+                        let (height, separator, line_starts) =
+                            estimate_row(prev_message, message, column_width);
+                        cached.height = height;
+                        cached.separator = separator;
+                        cached.line_starts = line_starts;
+                    }
+                }
                 cached
             }
             _ => {
@@ -1290,6 +1325,28 @@ fn sync_row_heights(
             }
         };
         chat.rows.push(row);
+        prev_message = Some(message);
+    }
+}
+
+/// Follows a width change for rows that were never laid out. Measured rows keep their old height
+/// until they are painted again, so the list geometry does not jump while the window is resized.
+fn reestimate_unmeasured_rows(
+    chat: &mut ChatView,
+    messages: &[MessageView],
+    column_width: f32,
+) {
+    let mut prev_message: Option<&MessageView> = None;
+    for (row, message) in chat.rows.iter_mut().zip(messages) {
+        if row.measured {
+            row.line_starts.clear();
+        } else {
+            let (height, separator, line_starts) =
+                estimate_row(prev_message, message, column_width);
+            row.height = height;
+            row.separator = separator;
+            row.line_starts = line_starts;
+        }
         prev_message = Some(message);
     }
 }
@@ -1839,11 +1896,20 @@ mod tests {
             }
         }
 
-        fn frame(&mut self, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+        fn frame(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+            self.frame_sized(900.0, events, modifiers);
+        }
+
+        fn frame_sized(
+            &mut self,
+            width: f32,
+            mut events: Vec<egui::Event>,
+            modifiers: egui::Modifiers,
+        ) {
             events.insert(0, egui::Event::ModifiersChanged(modifiers));
             let screen_rect = Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(900.0, 600.0),
+                egui::vec2(width, 600.0),
             ));
             let input = egui::RawInput {
                 screen_rect,
@@ -2393,6 +2459,17 @@ mod tests {
             .collect()
     }
 
+    /// Messages whose height changes when the column gets narrower and their text re-wraps.
+    fn wrapping_history(count: u8) -> Vec<MessageView> {
+        let mut messages = history(count);
+        for message in &mut messages {
+            message.text = "A message long enough that it wraps differently as the column \
+                gets narrower and narrower. "
+                .repeat(3);
+        }
+        messages
+    }
+
     fn painted_top(harness: &Harness, id: u8) -> Option<f32> {
         let index = harness
             .chat
@@ -2461,6 +2538,65 @@ mod tests {
             (settled - before).abs() < 1.0,
             "view drifted by {} after the older rows were measured",
             settled - before
+        );
+    }
+
+    #[test]
+    fn resizing_the_chat_pane_keeps_the_message_being_read_in_place() {
+        let mut harness = Harness::new();
+        harness
+            .state
+            .conversations
+            .insert(CONTACT, wrapping_history(120));
+        for _ in 0..4 {
+            harness.frame(vec![], egui::Modifiers::NONE);
+        }
+        harness.chat.search.reveal([60; 16]);
+        for _ in 0..120 {
+            harness.frame(vec![], egui::Modifiers::NONE);
+        }
+        let before = painted_top(&harness, 60).expect("anchor on screen");
+        let mut previous = before;
+        let mut worst: f32 = 0.0;
+        for width in (420..=580).rev() {
+            harness.frame_sized(width as f32, vec![], egui::Modifiers::NONE);
+            let top = painted_top(&harness, 60).expect("anchor stays on screen");
+            worst = worst.max((top - previous).abs());
+            previous = top;
+        }
+        assert!(
+            worst < 2.0,
+            "resizing jerked the message by {worst} points per step, from {before} to {previous}"
+        );
+    }
+
+    #[test]
+    fn resizing_the_chat_pane_keeps_the_newest_message_at_the_bottom() {
+        let mut harness = Harness::new();
+        harness
+            .state
+            .conversations
+            .insert(CONTACT, wrapping_history(120));
+        for _ in 0..4 {
+            harness.frame(vec![], egui::Modifiers::NONE);
+        }
+        let newest_bottom = |harness: &Harness| {
+            let index = harness
+                .chat
+                .painted
+                .iter()
+                .position(|painted| painted[0] == 119)
+                .expect("newest message on screen");
+            harness.chat.row_rects[index].bottom()
+        };
+        let before = newest_bottom(&harness);
+        for width in (420..=580).rev() {
+            harness.frame_sized(width as f32, vec![], egui::Modifiers::NONE);
+        }
+        let after = newest_bottom(&harness);
+        assert!(
+            (after - before).abs() < 2.0,
+            "resizing moved the newest message from {before} to {after}"
         );
     }
 
