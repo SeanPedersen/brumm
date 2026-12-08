@@ -10,7 +10,10 @@
 //! - [`inbound`]: decrypting and applying envelopes from peers (direct or via mailbox)
 //! - [`reconcile`]: periodic consistency check between own devices (repairs any gap)
 //! - [`groups`]: group chats (op log, epochs, gossip, catch-up), SPEC.md §14
+//! - [`calls`]: voice calls (signalling, media connection, call lines), SPEC.md §16
 
+mod calls;
+pub use calls::CallTiming;
 mod commands;
 mod contacts;
 mod delivery;
@@ -42,6 +45,7 @@ use tokio::sync::mpsc;
 use vodozemac::olm::Session;
 
 use crate::{
+    call::audio::CallAudio,
     api::{Command, ConversationId, DeviceView, Event, EventSink, GroupId, ProfileView},
     e2ee::DeviceCrypto,
     identity::{DeviceList, Profile, UserIdentity, UserKey, fingerprint},
@@ -49,7 +53,7 @@ use crate::{
     link::LinkTicket,
     mailbox::{self, GroupLetter, Mailbox, MailboxDelivery},
     store::Store,
-    transport::{InboundRequest, Transport},
+    transport::{InboundCall, InboundRequest, Transport},
     wire::{EnvelopeId, Reply},
 };
 
@@ -75,6 +79,9 @@ pub struct NodeConfig {
     /// slower graceful network teardown, so a host can let its process end at that point.
     pub on_drained: Option<Box<dyn FnOnce() + Send>>,
     pub group_timing: GroupTiming,
+    /// Microphone and speaker for voice calls; `None` where calls are not supported yet.
+    pub call_audio: Option<Arc<dyn CallAudio>>,
+    pub call_timing: CallTiming,
 }
 
 impl NodeConfig {
@@ -86,6 +93,8 @@ impl NodeConfig {
             reconcile_interval: reconcile::DEFAULT_RECONCILE_INTERVAL,
             on_drained: None,
             group_timing: GroupTiming::default(),
+            call_audio: None,
+            call_timing: CallTiming::default(),
         }
     }
 }
@@ -119,6 +128,7 @@ pub async fn run(
                 node.handle_inbound(request);
                 Ok(())
             }
+            Some(call) = node.calls_rx.recv() => node.receive_call_connection(call),
             Some(outcome) = node.outcomes_rx.recv() => node.handle_outcome(outcome),
             Some(letter) = node.letters_rx.recv() => node.receive_letter(letter),
             Some(letter) = node.group_letters_rx.recv() => node.receive_group_letter(letter),
@@ -255,6 +265,27 @@ enum Outcome {
     LogChunksPosted,
     /// The log-out grace period ended; erase now even if some announcements are still pending.
     LogoutDeadline,
+    /// Reply to a call signal sent to `device`.
+    CallSignal {
+        device: EndpointId,
+        signal: crate::wire::CallSignal,
+        sealed_at_ms: u64,
+        /// Already sent again on a fresh session once.
+        retried: bool,
+        reply: Result<Reply>,
+    },
+    /// Our media connection to the caller (we answered).
+    CallDialed {
+        call: crate::wire::CallId,
+        result: Result<iroh::endpoint::Connection>,
+    },
+    CallMediaEnded {
+        call: crate::wire::CallId,
+    },
+    CallTimer {
+        call: crate::wire::CallId,
+        timer: crate::call::session::Timer,
+    },
 }
 
 struct Node {
@@ -297,6 +328,12 @@ struct Node {
     group_slots: HashMap<(GroupId, [u8; 32]), (u64, Vec<u8>)>,
     /// Op logs being fetched for pending welcomes and syncs.
     pending_fetches: groups::PendingFetches,
+    /// The call ringing or running (one at a time).
+    call: Option<calls::ActiveCall>,
+    call_audio: Option<Arc<dyn CallAudio>>,
+    call_timing: CallTiming,
+    calls_tx: mpsc::Sender<InboundCall>,
+    calls_rx: mpsc::Receiver<InboundCall>,
 }
 
 impl Node {
@@ -311,6 +348,8 @@ impl Node {
             config.reconcile_interval,
         );
         node.group_timing = config.group_timing;
+        node.call_audio = config.call_audio.clone();
+        node.call_timing = config.call_timing;
         Ok(node)
     }
 
@@ -327,6 +366,7 @@ impl Node {
         let (letters_tx, letters_rx) = mpsc::channel(INBOUND_QUEUE);
         let (gossip_tx, gossip_rx) = mpsc::channel(GOSSIP_QUEUE);
         let (group_letters_tx, group_letters_rx) = mpsc::channel(INBOUND_QUEUE);
+        let (calls_tx, calls_rx) = mpsc::channel(INBOUND_QUEUE);
         Self {
             store,
             events,
@@ -358,6 +398,11 @@ impl Node {
             group_posting: 0,
             group_slots: HashMap::new(),
             pending_fetches: groups::PendingFetches::default(),
+            call: None,
+            call_audio: None,
+            call_timing: CallTiming::default(),
+            calls_tx,
+            calls_rx,
         }
     }
 
@@ -441,7 +486,11 @@ impl Node {
         let revoked = self.store.is_revoked()?;
         let user = UserIdentity::from_phrase(&stored.seed_phrase)?;
         let crypto = DeviceCrypto::load(&stored.olm_account, &stored.device_secret.to_bytes())?;
-        let transport = Transport::start(stored.device_secret.clone(), self.inbound_tx.clone());
+        let transport = Transport::start(
+            stored.device_secret.clone(),
+            self.inbound_tx.clone(),
+            self.calls_tx.clone(),
+        );
         let device_id = stored.device_secret.public();
         let relays = stored
             .profile
@@ -578,6 +627,16 @@ impl Node {
                 self.logout_deadline_passed = true;
                 Ok(())
             }
+            Outcome::CallSignal {
+                device,
+                signal,
+                sealed_at_ms,
+                retried,
+                reply,
+            } => self.finish_call_signal(device, signal, sealed_at_ms, retried, reply),
+            Outcome::CallDialed { call, result } => self.finish_call_dial(call, result),
+            Outcome::CallMediaEnded { call } => self.finish_call_media(call),
+            Outcome::CallTimer { call, timer } => self.finish_call_timer(call, timer),
         }
     }
 }

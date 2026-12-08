@@ -400,6 +400,10 @@ fn menu_button(ui: &mut egui::Ui, state: &AppState, view: &mut ViewState) {
                 view.new_group.open();
                 ui.close();
             }
+            if crate::ui::sound::SoundUi::SUPPORTED && ui.button("Sound…").clicked() {
+                view.sound_requested = true;
+                ui.close();
+            }
             let devices = format!("Devices ({})", state.devices.len());
             if ui.button(devices).clicked() {
                 view.devices.open = true;
@@ -877,6 +881,7 @@ mod tests {
                 reply: None,
                 sender: None,
                 system: false,
+                call: None,
             }],
         );
         let mut view = ViewState {

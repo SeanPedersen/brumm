@@ -1,0 +1,24 @@
+[package]
+name = "brumm-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native call audio for brumm: cpal microphone/speaker + Opus (SPEC.md §16)"
+
+[dependencies]
+brumm-core.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+# Audio I/O; on Linux through ALSA (PipeWire and PulseAudio serve it via their ALSA plugin).
+cpal = "0.18.2"
+# libopus bindings: links the system libopus via pkg-config on Linux, builds it statically on
+# macOS and Windows.
+opus = "0.3.1"
+nnnoiseless = { version = "0.5.2", default-features = false }
+rtrb = "0.4.1"
+
+[dev-dependencies]
+tokio.workspace = true
+# WAV dumps in the loopback example.
+hound = "3.5.1"

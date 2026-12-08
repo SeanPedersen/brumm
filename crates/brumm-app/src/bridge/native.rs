@@ -41,7 +41,7 @@ pub struct CoreBridge {
 }
 
 impl CoreBridge {
-    pub fn start(data_dir: PathBuf, ctx: egui::Context) -> Self {
+    pub fn start(data_dir: PathBuf, sound: brumm_audio::Controls, ctx: egui::Context) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let sink = EventSink::new(event_tx, move || ctx.request_repaint());
@@ -66,6 +66,7 @@ impl CoreBridge {
                     .build()
                     .expect("tokio runtime");
                 let mut config = NodeConfig::new(data_dir);
+                config.call_audio = Some(std::sync::Arc::new(brumm_audio::DeviceAudio::new(sound)));
                 let drained_tx = done_tx.clone();
                 config.on_drained = Some(Box::new(move || {
                     let _ = drained_tx.send(());

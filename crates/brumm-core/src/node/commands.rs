@@ -115,6 +115,11 @@ impl Node {
                 Ok(())
             }
             Command::RememberOpenChat { conversation } => self.store.set_last_opened(&conversation),
+            Command::StartCall { contact } => self.start_call(contact),
+            Command::AcceptCall { call } => self.accept_call(call),
+            Command::DeclineCall { call } => self.decline_call(call),
+            Command::HangUp { call } => self.hang_up(call),
+            Command::SetCallMuted { call, muted } => self.set_call_muted(call, muted),
             Command::SendText {
                 conversation,
                 text,
@@ -246,7 +251,11 @@ impl Node {
             profile: profile.clone(),
             olm_account: crypto.account_pickle(),
         })?;
-        let transport = Transport::start(device_secret.clone(), self.inbound_tx.clone());
+        let transport = Transport::start(
+            device_secret.clone(),
+            self.inbound_tx.clone(),
+            self.calls_tx.clone(),
+        );
         self.start_mailbox(&device_secret, self.mailbox_relays.clone());
         let seed_phrase = is_new.then(|| user.phrase());
         self.events.emit(Event::IdentityCreated {
@@ -349,8 +358,7 @@ impl Node {
     /// The conversation keyed by our own user key is the "Notes" chat: it only syncs to our devices.
     fn send_text(&mut self, conversation: ConversationId, id: MessageId, body: Body) -> Result<()> {
         let contact = direct_only(conversation)?;
-        let is_notes = contact == self.active_me()?.user_key();
-        if !is_notes {
+        if contact != self.active_me()?.user_key() {
             self.store.contact(&contact)?.context("unknown contact")?;
         }
         let message = ChatMessage {
@@ -361,6 +369,17 @@ impl Node {
         if !message.body.is_valid() {
             bail!("message is empty, too long or the file is too large");
         }
+        self.send_chat_message(conversation, message)
+    }
+
+    /// Stores `message` as ours and sends it to the contact (and a transcript to our devices).
+    pub(super) fn send_chat_message(
+        &mut self,
+        conversation: ConversationId,
+        message: ChatMessage,
+    ) -> Result<()> {
+        let contact = direct_only(conversation)?;
+        let is_notes = contact == self.active_me()?.user_key();
         // Notes are delivered to our other devices; with none, there is nobody to wait for.
         let status = if is_notes && self.own_other_devices().is_empty() {
             DeliveryStatus::Delivered
@@ -599,6 +618,7 @@ pub(super) fn message_view(
 ) -> MessageView {
     let (text, attachment) = match &message.body {
         Body::Text(text) | Body::Reply { text, .. } => (text.clone(), None),
+        Body::Call(_) => (String::new(), None),
         Body::File { name, data } => (
             String::new(),
             Some(AttachmentView {
@@ -620,5 +640,9 @@ pub(super) fn message_view(
         reply: None,
         sender: None,
         system: false,
+        call: match message.body {
+            Body::Call(outcome) => Some(outcome),
+            _ => None,
+        },
     }
 }

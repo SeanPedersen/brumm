@@ -8,7 +8,7 @@
 
 use anyhow::{Context, Result, bail};
 use brumm_core::api::{
-    ContactView, ConversationId, DeliveryStatus, Direction as CoreDirection, Event,
+    CallOutcome, ContactView, ConversationId, DeliveryStatus, Direction as CoreDirection, Event,
     GroupInvitationView, GroupStatus, GroupView, InvitationStage, MessageView, ProfileView, Role,
 };
 
@@ -268,6 +268,42 @@ pub struct Sender {
     pub name: String,
 }
 
+/// A voice call line: how the call ended, as the caller saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    pub outcome: CallResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallResult {
+    Completed,
+    Cancelled,
+    NoAnswer,
+    Declined,
+    Busy,
+    Failed,
+}
+
+impl From<CallOutcome> for Call {
+    fn from(outcome: CallOutcome) -> Self {
+        let (outcome, duration_ms) = match outcome {
+            CallOutcome::Completed { duration_ms } => (CallResult::Completed, Some(duration_ms)),
+            CallOutcome::Cancelled => (CallResult::Cancelled, None),
+            CallOutcome::NoAnswer => (CallResult::NoAnswer, None),
+            CallOutcome::Declined => (CallResult::Declined, None),
+            CallOutcome::Busy => (CallResult::Busy, None),
+            CallOutcome::Failed => (CallResult::Failed, None),
+        };
+        Self {
+            outcome,
+            duration_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -285,6 +321,9 @@ pub struct Message {
     /// Groups: a line about the group itself ("Bob joined").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub system: bool,
+    /// A voice call line (`text` is empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Call>,
     /// In reads: this message's arrival number, a cursor that continues right after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<u64>,
@@ -311,6 +350,7 @@ impl From<&MessageView> for Message {
                 name: sender.display_name.clone(),
             }),
             system: message.system,
+            call: message.call.map(Call::from),
             cursor: None,
         }
     }
@@ -571,6 +611,7 @@ mod tests {
             reply: None,
             sender: None,
             system: false,
+            call: None,
         };
         let json = serde_json::to_value(Message::from(&view)).unwrap();
         assert_eq!(

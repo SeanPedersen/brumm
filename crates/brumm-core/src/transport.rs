@@ -1,6 +1,8 @@
 //! iroh transport: binds the device endpoint, accepts `brumm/3` connections and sends
 //! request/response frames to peer devices with a per-peer connection cache. The same endpoint
-//! runs iroh-gossip for group topics (its own ALPN, SPEC.md §14.4).
+//! runs iroh-gossip for group topics (its own ALPN, SPEC.md §14.4) and the media connections of
+//! voice calls (`brumm/call/1`, SPEC.md §16): the answering device dials, presents the call
+//! token, and the node decides whether the connection belongs to the call it is ringing.
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
@@ -14,6 +16,7 @@ use n0_future::{task, time};
 use tokio::sync::{OnceCell, mpsc, oneshot};
 
 use crate::{
+    call::{CALL_ALPN, HELLO_ACCEPTED, MAX_HELLO_BYTES, MediaHello},
     group::message::MAX_WIRE_BYTES,
     wire::{self, ALPN, Frame, MAX_FRAME_BYTES, Reply},
 };
@@ -76,6 +79,17 @@ fn is_dialable(addr: &EndpointAddr) -> bool {
         || (!cfg!(target_arch = "wasm32") && addr.ip_addrs().next().is_some())
 }
 
+/// QUIC close code for a media connection the node refused.
+const CALL_REFUSED_CODE: u32 = 1;
+
+/// The media connection of an answering device, awaiting the node's decision.
+pub struct InboundCall {
+    pub from: EndpointId,
+    pub hello: MediaHello,
+    pub connection: Connection,
+    pub decision: oneshot::Sender<bool>,
+}
+
 /// A decoded frame from a peer device awaiting the node's decision.
 pub struct InboundRequest {
     pub from: EndpointId,
@@ -88,6 +102,7 @@ pub struct InboundRequest {
 pub struct Transport {
     secret_key: SecretKey,
     inbound: mpsc::Sender<InboundRequest>,
+    calls: mpsc::Sender<InboundCall>,
     bound: OnceCell<Result<Bound, String>>,
 }
 
@@ -112,7 +127,11 @@ fn gossip_membership() -> iroh_gossip::MembershipConfig {
 }
 
 impl Bound {
-    async fn bind(secret_key: SecretKey, inbound: mpsc::Sender<InboundRequest>) -> Result<Self> {
+    async fn bind(
+        secret_key: SecretKey,
+        inbound: mpsc::Sender<InboundRequest>,
+        calls: mpsc::Sender<InboundCall>,
+    ) -> Result<Self> {
         let endpoint = Endpoint::builder(presets::N0)
             .relay_mode(RelayMode::Custom(relay_map()))
             .secret_key(secret_key)
@@ -126,6 +145,7 @@ impl Bound {
         let router = Router::builder(endpoint)
             .accept(ALPN, InboundHandler { inbound })
             .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(CALL_ALPN, CallHandler { calls })
             .spawn();
         Ok(Self {
             router,
@@ -144,10 +164,12 @@ impl Transport {
     pub fn start(
         secret_key: SecretKey,
         inbound: mpsc::Sender<InboundRequest>,
+        calls: mpsc::Sender<InboundCall>,
     ) -> std::sync::Arc<Self> {
         let transport = std::sync::Arc::new(Self {
             secret_key,
             inbound,
+            calls,
             bound: OnceCell::new(),
         });
         let warm = transport.clone();
@@ -163,7 +185,11 @@ impl Transport {
         let bound = self
             .bound
             .get_or_init(|| async {
-                Bound::bind(self.secret_key.clone(), self.inbound.clone())
+                Bound::bind(
+                    self.secret_key.clone(),
+                    self.inbound.clone(),
+                    self.calls.clone(),
+                )
                     .await
                     .map_err(|err| format!("{err:#}"))
             })
@@ -222,6 +248,26 @@ impl Transport {
             .expect("lock poisoned")
             .insert(peer, connection.clone());
         exchange(&connection, &payload).await
+    }
+
+    /// Opens the media connection of a call we answered: dials the caller's device and presents
+    /// the call token. Fails unless the caller takes it.
+    pub async fn dial_call(&self, device: EndpointId, hello: &MediaHello) -> Result<Connection> {
+        let bound = self.bound().await?;
+        let connection = time::timeout(CONNECT_TIMEOUT, bound.endpoint().connect(device, CALL_ALPN))
+            .await
+            .context("connect timed out")??;
+        let handshake = async {
+            let (mut send, mut recv) = connection.open_bi().await?;
+            send.write_all(&wire::encode(hello)).await?;
+            send.finish()?;
+            anyhow::Ok(recv.read_to_end(1).await?)
+        };
+        let answer = time::timeout(REQUEST_TIMEOUT, handshake)
+            .await
+            .context("call handshake timed out")??;
+        anyhow::ensure!(answer == [HELLO_ACCEPTED], "the caller refused the connection");
+        Ok(connection)
     }
 
     /// The gossip instance on our endpoint (waits for the endpoint).
@@ -309,6 +355,46 @@ impl ProtocolHandler for InboundHandler {
                 }
             });
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CallHandler {
+    calls: mpsc::Sender<InboundCall>,
+}
+
+impl ProtocolHandler for CallHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let from = connection.remote_id();
+        let handshake = async {
+            let (mut send, mut recv) = connection.accept_bi().await?;
+            let bytes = recv.read_to_end(MAX_HELLO_BYTES).await?;
+            let hello: MediaHello = wire::decode(&bytes)?;
+            let (decision, decided) = oneshot::channel();
+            self.calls
+                .send(InboundCall {
+                    from,
+                    hello,
+                    connection: connection.clone(),
+                    decision,
+                })
+                .await
+                .context("node stopped")?;
+            let accepted = decided.await.unwrap_or(false);
+            send.write_all(&[u8::from(accepted)]).await?;
+            send.finish()?;
+            anyhow::Ok(accepted)
+        };
+        match time::timeout(REQUEST_TIMEOUT, handshake).await {
+            // The media task owns the call from here; hold the handler until it ends.
+            Ok(Ok(true)) => {
+                connection.closed().await;
+            }
+            Ok(Ok(false)) => connection.close(CALL_REFUSED_CODE.into(), b"refused"),
+            Ok(Err(err)) => tracing::debug!(%from, ?err, "call handshake failed"),
+            Err(_) => tracing::debug!(%from, "call handshake timed out"),
+        }
+        Ok(())
     }
 }
 

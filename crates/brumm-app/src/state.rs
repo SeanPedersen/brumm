@@ -14,7 +14,7 @@ use std::{
 
 use brumm_core::{
     api::{
-        Command, ContactView, ConversationId, DeviceView, Event, GroupId, GroupInvitationView,
+        CallView, Command, ContactView, ConversationId, DeviceView, Event, GroupId, GroupInvitationView,
         GroupView, MemberView, MessageView, ProfileView, Trust,
     },
     identity::UserKey,
@@ -119,6 +119,8 @@ pub struct AppState {
     pub errors: Vec<String>,
     /// Originals waiting for the background preview thread. The UI thread does not decode them.
     pub(crate) pending_previews: VecDeque<PendingPreview>,
+    /// The call ringing, running or just ended (the call bar clears an ended one).
+    pub call: Option<CallView>,
 }
 
 /// One photo whose bytes arrived and still need a bubble-sized preview.
@@ -305,7 +307,7 @@ impl AppState {
     }
 
     pub fn apply(&mut self, event: Event, ctx: &egui::Context) {
-        match event {
+        match label_call_lines(event) {
             Event::Ready {
                 profile,
                 contacts,
@@ -544,6 +546,7 @@ impl AppState {
                 self.groups.insert(group.id, group);
             }
             Event::GroupInvitations(invitations) => self.invitations = invitations,
+            Event::CallChanged(call) => self.call = Some(call),
             Event::Members {
                 group,
                 query,
@@ -690,6 +693,31 @@ fn checksum(bytes: &[u8]) -> u64 {
     })
 }
 
+/// Call lines arrive without text; they carry their label like any message from here on, so
+/// bubbles, previews and search treat them as text.
+fn label_call_lines(mut event: Event) -> Event {
+    let label = |message: &mut MessageView| {
+        if let Some(outcome) = message.call {
+            message.text = crate::ui::call::line_text(message.direction, outcome);
+        }
+    };
+    match &mut event {
+        Event::Ready { previews, .. } => previews
+            .iter_mut()
+            .filter_map(|preview| preview.last.as_mut())
+            .for_each(label),
+        Event::Conversation { messages, .. } | Event::OlderMessages { messages, .. } => {
+            messages.iter_mut().for_each(label)
+        }
+        Event::PreviewChanged {
+            last: Some(last), ..
+        } => label(last),
+        Event::MessageAdded(message) => label(message),
+        _ => {}
+    }
+    event
+}
+
 #[cfg(test)]
 mod tests {
     use brumm_core::api::{ContactView, ProfileView, Trust};
@@ -724,6 +752,7 @@ mod tests {
             edited: false,
             reply: None,
             system: false,
+            call: None,
         }
     }
 

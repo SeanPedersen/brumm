@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod call;
 pub mod clock;
 pub mod conversation;
 pub mod crypto;

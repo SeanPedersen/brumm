@@ -21,6 +21,7 @@ use super::{Node, Outcome};
 use crate::{
     api::{ConversationId, DeliveryStatus, Event},
     clock::now_ms,
+    crypto::Sealed,
     identity::{DeviceEntry, UserKey},
     wire::{self, Envelope, EnvelopeId, Frame, Payload, RejectReason, Reply},
 };
@@ -257,15 +258,9 @@ impl Node {
     /// Sends `payload` once, directly and without the outbox: for the steps of the consistency
     /// check, which are only useful while the device is reachable and are repeated anyway.
     pub(super) fn send_direct(&mut self, entry: &DeviceEntry, payload: Payload) -> Result<()> {
-        let Self { store, me, .. } = self;
-        let me = me.as_mut().context("no identity")?;
-        let envelope = Envelope {
-            id: rand::random(),
-            payload,
-        };
         let sealed_at_ms = now_ms();
-        let sealed = me.crypto.seal(store, entry, &wire::encode(&envelope))?;
-        let transport = me.transport.clone();
+        let sealed = self.seal_once(entry, payload)?;
+        let transport = self.me()?.transport.clone();
         let outcomes = self.outcomes_tx.clone();
         let device = entry.device_id();
         n0_future::task::spawn(async move {
@@ -277,6 +272,17 @@ impl Node {
             });
         });
         Ok(())
+    }
+
+    /// Seals `payload` in a fresh envelope for one device, without queueing it.
+    pub(super) fn seal_once(&mut self, entry: &DeviceEntry, payload: Payload) -> Result<Sealed> {
+        let Self { store, me, .. } = self;
+        let me = me.as_mut().context("no identity")?;
+        let envelope = Envelope {
+            id: rand::random(),
+            payload,
+        };
+        me.crypto.seal(store, entry, &wire::encode(&envelope))
     }
 
     pub(super) fn finish_direct(

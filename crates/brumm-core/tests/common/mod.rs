@@ -1,15 +1,25 @@
 //! Shared harness for end-to-end tests: spawns real nodes and waits for specific events.
 #![allow(dead_code)] // each test binary uses a different subset of the harness
 
-use std::{collections::VecDeque, path::PathBuf, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use brumm_core::{
     api::{
-        Command, ContactView, ConversationId, DeliveryStatus, DeviceId, DeviceView, Direction,
-        Event, EventSink, GroupId, GroupStatus, GroupView, InvitationStage, MessageView,
+        CallView, Command, ContactView, ConversationId, DeliveryStatus, DeviceId, DeviceView,
+        Direction, Event, EventSink, GroupId, GroupStatus, GroupView, InvitationStage, MessageView,
+    },
+    call::{
+        FRAME_MS,
+        audio::{AudioGuard, AudioLink, CallAudio, EncodedFrame},
+        jitter::Playout,
     },
     identity::UserKey,
-    node::{self, GroupTiming, NodeConfig},
+    node::{self, CallTiming, GroupTiming, NodeConfig},
     wire::MessageId,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -30,6 +40,12 @@ pub const TEST_GROUP_TIMING: GroupTiming = GroupTiming {
     inline_log_bytes: brumm_core::group::join::INLINE_LOG_BYTES,
     nostr_log_bytes: brumm_core::group::join::MAX_NOSTR_LOG_BYTES,
 };
+/// Call timeouts in tests: rings and dead connections end within seconds.
+pub const TEST_CALL_TIMING: CallTiming = CallTiming {
+    ring: Duration::from_secs(4),
+    connect: Duration::from_secs(10),
+    media_idle: Duration::from_secs(5),
+};
 const DATABASE_FILE: &str = "brumm.db";
 /// Nothing listens here: tests without a mailbox relay get no offline delivery.
 const NO_RELAY: &str = "ws://127.0.0.1:9";
@@ -38,6 +54,8 @@ pub struct TestNode {
     pub data_dir: PathBuf,
     relays: Vec<String>,
     group_timing: GroupTiming,
+    /// Synthetic microphone and speaker for calls.
+    pub audio: FakeAudio,
     pub commands: mpsc::UnboundedSender<Command>,
     pub events: mpsc::UnboundedReceiver<Event>,
     /// Events received but not yet matched by an `expect` (peers deliver in any order).
@@ -82,6 +100,15 @@ impl TestNode {
     }
 
     fn launch(data_dir: PathBuf, relays: Vec<String>, group_timing: GroupTiming) -> Self {
+        Self::launch_with_audio(data_dir, relays, group_timing, FakeAudio::default())
+    }
+
+    fn launch_with_audio(
+        data_dir: PathBuf,
+        relays: Vec<String>,
+        group_timing: GroupTiming,
+        audio: FakeAudio,
+    ) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_test_writer()
@@ -93,6 +120,8 @@ impl TestNode {
             mailbox_relays: relays.clone(),
             reconcile_interval: TEST_RECONCILE_INTERVAL,
             group_timing,
+            call_audio: Some(Arc::new(audio.clone())),
+            call_timing: TEST_CALL_TIMING,
             ..NodeConfig::new(data_dir.clone())
         };
         let task = tokio::spawn(node::run(
@@ -104,6 +133,7 @@ impl TestNode {
             data_dir,
             relays,
             group_timing,
+            audio,
             commands: command_tx,
             events: event_rx,
             buffered: VecDeque::new(),
@@ -122,6 +152,7 @@ impl TestNode {
             data_dir,
             relays,
             group_timing,
+            audio,
             commands,
             task,
             ..
@@ -132,6 +163,7 @@ impl TestNode {
             data_dir,
             relays,
             group_timing,
+            audio,
         }
     }
 
@@ -486,11 +518,12 @@ pub struct Stopped {
     data_dir: PathBuf,
     relays: Vec<String>,
     group_timing: GroupTiming,
+    audio: FakeAudio,
 }
 
 impl Stopped {
     pub fn start(self) -> TestNode {
-        TestNode::launch(self.data_dir, self.relays, self.group_timing)
+        TestNode::launch_with_audio(self.data_dir, self.relays, self.group_timing, self.audio)
     }
 
     /// The stopped node's database, for edits beyond one statement.
@@ -528,4 +561,81 @@ pub async fn local_relay() -> (nostr_sdk::prelude::MockRelay, Vec<String>) {
         .expect("start local relay");
     let url = relay.url().await.to_string();
     (relay, vec![url])
+}
+
+// ── calls ───────────────────────────────────────────────────────────────────
+
+/// Synthetic call audio: the "microphone" sends frame `n` as its 4 little-endian bytes every
+/// 20 ms, the "speaker" records every frame it plays.
+#[derive(Clone, Default)]
+pub struct FakeAudio {
+    pub heard: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl FakeAudio {
+    pub fn heard_count(&self) -> usize {
+        self.heard.lock().unwrap().len()
+    }
+
+    /// Waits until the speaker played `count` more frames than `since`.
+    pub async fn wait_heard(&self, since: usize, count: usize) {
+        tokio::time::timeout(EVENT_TIMEOUT, async {
+            while self.heard_count() < since + count {
+                tokio::time::sleep(CONVERSATION_POLL).await;
+            }
+        })
+        .await
+        .expect("audio did not arrive in time");
+    }
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl CallAudio for FakeAudio {
+    fn start(&self, link: AudioLink) -> anyhow::Result<AudioGuard> {
+        let heard = self.heard.clone();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(FRAME_MS));
+            let mut frame = 0u32;
+            loop {
+                tick.tick().await;
+                let _ = link
+                    .capture
+                    .try_send(EncodedFrame::new(&frame.to_le_bytes()).expect("fits"));
+                frame = frame.wrapping_add(1);
+                let playout = link.playout.lock().unwrap().pop();
+                if let Playout::Frame(bytes) = playout {
+                    heard.lock().unwrap().push(bytes);
+                }
+            }
+        });
+        Ok(Box::new(AbortOnDrop(task)))
+    }
+}
+
+impl TestNode {
+    pub async fn call_changed(&mut self, mut pick: impl FnMut(&CallView) -> bool) -> CallView {
+        self.expect(|event| match event {
+            Event::CallChanged(call) if pick(call) => Some(call.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Waits for the call line of `call` in the chat with `contact`.
+    pub async fn call_line(&mut self, call: MessageId) -> MessageView {
+        self.expect(|event| match event {
+            Event::MessageAdded(message) if message.id == call && message.call.is_some() => {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .await
+    }
 }

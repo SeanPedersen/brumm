@@ -30,6 +30,7 @@ pub const MAX_REACTION_BYTES: usize = 32;
 /// A reply quotes this many characters of the original.
 pub const MAX_REPLY_SNIPPET_CHARS: usize = 100;
 const FILE_SNIPPET_PREFIX: &str = "📎 ";
+const CALL_SNIPPET: &str = "Call";
 const TRUNCATION_MARK: char = '…';
 /// Plaintext budget per history chunk, leaving room for Olm + framing overhead.
 pub const HISTORY_CHUNK_BYTES: usize = 32 * 1024;
@@ -189,6 +190,70 @@ pub enum Payload {
     Edit(Edit),
     /// Own-device sync: "I edited a message in the conversation with `contact`" (Notes: our own key).
     EditSync { contact: UserKey, edit: Edit },
+    /// Voice call signalling between a caller's device and the callee's devices (SPEC.md §16).
+    /// Sent directly, never queued or mailboxed: a ring that arrives late is worthless.
+    Call(CallSignal),
+}
+
+pub type CallId = [u8; 16];
+/// Shared secret of one call, known only to the caller and the rung devices (inside the sealed
+/// offer). The answering device presents it on the media connection.
+pub type CallToken = [u8; 32];
+
+/// Append-only (wire compatibility).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallSignal {
+    /// Caller → each callee device: ring. Answering means dialling the caller on the call ALPN.
+    Offer {
+        call: CallId,
+        token: CallToken,
+        sent_at_ms: u64,
+    },
+    /// Caller → callee devices: stop ringing.
+    Cancel { call: CallId, reason: CancelReason },
+    /// Callee device → caller: no (`busy`: already in another call).
+    Decline { call: CallId, busy: bool },
+    /// Callee device → caller: it accepted but gave up before the media connection stood.
+    Hangup { call: CallId },
+}
+
+impl CallSignal {
+    pub fn call(&self) -> CallId {
+        match self {
+            CallSignal::Offer { call, .. }
+            | CallSignal::Cancel { call, .. }
+            | CallSignal::Decline { call, .. }
+            | CallSignal::Hangup { call } => *call,
+        }
+    }
+}
+
+/// Append-only (wire compatibility).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CancelReason {
+    /// The caller hung up (or gave up after the ring timeout).
+    Cancelled,
+    /// Another device of the callee answered.
+    AnsweredElsewhere,
+    /// Another device of the callee declined.
+    DeclinedElsewhere,
+}
+
+/// How a call ended, from the caller's side. The caller stores it as a [`Body::Call`] message
+/// under the call id and sends it like any message, so both sides (and all their devices) keep
+/// one line per call in the chat.
+/// Append-only (wire compatibility).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallOutcome {
+    Completed { duration_ms: u64 },
+    /// The caller hung up before anyone answered.
+    Cancelled,
+    /// Nobody answered in time, or no device of the callee was reachable.
+    NoAnswer,
+    Declined,
+    Busy,
+    /// Accepted, but the media connection or the audio devices failed.
+    Failed,
 }
 
 /// Messages from `since_ms` on (Notes: all of them), summarized per bucket. Both sides compare
@@ -300,6 +365,8 @@ pub enum Body {
     File { name: String, data: Vec<u8> },
     /// A text that answers another message. Stored as plain text plus a row in `message_replies`.
     Reply { text: String, reply_to: ReplyRef },
+    /// A voice call log line (SPEC.md §16); the message id is the call id.
+    Call(CallOutcome),
 }
 
 impl Body {
@@ -307,7 +374,7 @@ impl Body {
     pub fn text(&self) -> Option<&str> {
         match self {
             Body::Text(text) | Body::Reply { text, .. } => Some(text),
-            Body::File { .. } => None,
+            Body::File { .. } | Body::Call(_) => None,
         }
     }
 
@@ -315,6 +382,7 @@ impl Body {
     pub fn snippet(&self) -> String {
         let (line, prefix) = match self {
             Body::File { name, .. } => (name.as_str(), FILE_SNIPPET_PREFIX),
+            Body::Call(_) => (CALL_SNIPPET, ""),
             other => (
                 other.text().and_then(|text| text.trim().lines().next()).unwrap_or_default(),
                 "",
@@ -350,6 +418,7 @@ impl Body {
                     && !data.is_empty()
                     && data.len() <= MAX_FILE_BYTES
             }
+            Body::Call(_) => true,
         }
     }
 }

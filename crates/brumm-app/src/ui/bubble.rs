@@ -1121,6 +1121,7 @@ fn paint_quote(
 pub(crate) fn is_editable(message: &MessageView) -> bool {
     message.direction == Direction::Outgoing
         && message.attachment.is_none()
+        && message.call.is_none()
         && !message.system
         && !message.text.is_empty()
 }
@@ -1389,6 +1390,7 @@ mod tests {
             reply,
             sender: None,
             system: false,
+            call: None,
         }
     }
 

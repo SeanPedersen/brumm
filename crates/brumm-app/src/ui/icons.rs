@@ -118,6 +118,97 @@ pub fn check(painter: &Painter, rect: Rect, color: Color32) {
     ]);
 }
 
+/// Outline of a telephone handset, earpiece at the top left.
+const HANDSET: [Pos2; 26] = [
+    Pos2::new(21.0, 16.5),
+    Pos2::new(21.0, 19.5),
+    Pos2::new(20.4, 20.6),
+    Pos2::new(19.0, 21.0),
+    Pos2::new(14.8, 20.2),
+    Pos2::new(10.7, 17.9),
+    Pos2::new(7.8, 15.3),
+    Pos2::new(5.1, 12.4),
+    Pos2::new(3.2, 8.4),
+    Pos2::new(3.0, 5.0),
+    Pos2::new(3.6, 3.6),
+    Pos2::new(5.0, 3.0),
+    Pos2::new(8.0, 3.0),
+    Pos2::new(9.3, 3.8),
+    Pos2::new(9.7, 5.6),
+    Pos2::new(10.2, 7.3),
+    Pos2::new(9.8, 8.9),
+    Pos2::new(8.6, 10.2),
+    Pos2::new(10.2, 12.4),
+    Pos2::new(11.9, 14.3),
+    Pos2::new(13.8, 15.4),
+    Pos2::new(15.1, 14.2),
+    Pos2::new(16.7, 13.8),
+    Pos2::new(18.4, 14.3),
+    Pos2::new(20.2, 14.7),
+    Pos2::new(21.0, 16.5),
+];
+
+/// Telephone handset (call, accept).
+pub fn phone(painter: &Painter, rect: Rect, color: Color32) {
+    Canvas::new(painter, rect, color).polyline(&HANDSET);
+}
+
+/// Handset turned down (hang up, decline).
+pub fn phone_down(painter: &Painter, rect: Rect, color: Color32) {
+    let mut handset = HANDSET;
+    rotate_around_center(&mut handset, 3.0 * FRAC_PI_4);
+    Canvas::new(painter, rect, color).polyline(&handset);
+}
+
+/// Microphone: capsule, holder arc and stand.
+pub fn mic(painter: &Painter, rect: Rect, color: Color32) {
+    let canvas = Canvas::new(painter, rect, color);
+    let mut capsule = Vec::new();
+    arc_to(&mut capsule, Pos2::new(12.0, 6.0), 3.0, PI, TAU);
+    arc_to(&mut capsule, Pos2::new(12.0, 10.0), 3.0, 0.0, PI);
+    capsule.push(capsule[0]);
+    canvas.polyline(&capsule);
+    let mut holder = Vec::new();
+    arc_to(&mut holder, Pos2::new(12.0, 10.0), 6.0, 0.0, PI);
+    canvas.polyline(&holder);
+    canvas.polyline(&[Pos2::new(12.0, 16.0), Pos2::new(12.0, 20.5)]);
+    canvas.polyline(&[Pos2::new(8.5, 20.5), Pos2::new(15.5, 20.5)]);
+}
+
+/// Microphone struck through (muted).
+pub fn mic_off(painter: &Painter, rect: Rect, color: Color32) {
+    mic(painter, rect, color);
+    Canvas::new(painter, rect, color).polyline(&[Pos2::new(4.0, 3.5), Pos2::new(20.0, 21.0)]);
+}
+
+/// Cog wheel (settings): toothed rim and hub.
+pub fn cog(painter: &Painter, rect: Rect, color: Color32) {
+    const TEETH: usize = 8;
+    const OUTER_RADIUS: f32 = 9.5;
+    const INNER_RADIUS: f32 = 7.0;
+    const HUB_RADIUS: f32 = 3.0;
+    /// Share of a tooth's angle taken by its flat top.
+    const TOP_SHARE: f32 = 0.4;
+    let canvas = Canvas::new(painter, rect, color);
+    let tooth = TAU / TEETH as f32;
+    let at = |angle: f32, radius: f32| GRID_CENTER + radius * vec2(angle.cos(), angle.sin());
+    let mut rim = Vec::with_capacity(TEETH * 4 + 1);
+    for index in 0..TEETH {
+        let start = index as f32 * tooth;
+        let top = tooth * TOP_SHARE;
+        // Rising flank, flat top, falling flank, then the valley up to the next tooth.
+        rim.push(at(start, INNER_RADIUS));
+        rim.push(at(start + tooth * 0.1, OUTER_RADIUS));
+        rim.push(at(start + tooth * 0.1 + top, OUTER_RADIUS));
+        rim.push(at(start + tooth * 0.2 + top, INNER_RADIUS));
+    }
+    rim.push(rim[0]);
+    canvas.polyline(&rim);
+    let mut hub = Vec::new();
+    arc_to(&mut hub, GRID_CENTER, HUB_RADIUS, 0.0, TAU);
+    canvas.polyline(&hub);
+}
+
 /// Cross (✕).
 pub fn close(painter: &Painter, rect: Rect, color: Color32) {
     let canvas = Canvas::new(painter, rect, color);

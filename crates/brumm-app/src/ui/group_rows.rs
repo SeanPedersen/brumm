@@ -120,6 +120,7 @@ mod tests {
                 display_name: format!("member {byte}"),
             }),
             system,
+            call: None,
         }
     }
 

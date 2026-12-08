@@ -20,6 +20,7 @@ use crate::{
     ui::{
         avatar,
         bubble::{self, Action},
+        call,
         chat_search::{self, Pending},
         composer::{self, Composer},
         editing,
@@ -264,7 +265,7 @@ pub fn show(
     if chat.is_selecting() {
         selection_bar(ui, chat, messages);
     } else {
-        back_clicked = header(ui, state, chat, &view, show_back);
+        back_clicked = header(ui, state, chat, &view, show_back, commands);
     }
     if chat.focused_chat != Some(conversation) {
         chat.pending_focus = Some(conversation);
@@ -497,6 +498,7 @@ fn header(
     chat: &mut ChatView,
     view: &ChatTitle,
     show_back: bool,
+    commands: &mut Vec<Command>,
 ) -> bool {
     let mut back_clicked = false;
     let chat_id = view.conversation;
@@ -563,6 +565,14 @@ fn header(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if search_button(ui, chat.search.is_active()) {
                         chat.search.toggle(chat_id);
+                    }
+                    let callable = contact.filter(|_| !is_notes && call::SUPPORTED);
+                    if let Some(contact) = callable.filter(|_| call::idle(state))
+                        && call::header_button(ui)
+                    {
+                        commands.push(Command::StartCall {
+                            contact: contact.user_key,
+                        });
                     }
                     // The narrow header has no room for the key details.
                     let Some(contact) = contact.filter(|_| !is_notes && !show_back) else {
@@ -1869,6 +1879,7 @@ mod tests {
                 edited: false,
                 reply: None,
                 system: false,
+                call: None,
             })
             .collect();
         state.conversations.insert(CONTACT, messages);
@@ -2350,6 +2361,7 @@ mod tests {
                 edited: false,
                 reply: None,
                 system: false,
+                call: None,
             })
             .collect();
         harness.state.conversations.insert(CONTACT, messages);
@@ -2405,6 +2417,7 @@ mod tests {
                 edited: false,
                 reply: None,
                 system: false,
+                call: None,
             })
             .collect();
         harness.state.conversations.insert(CONTACT, messages);
@@ -2440,6 +2453,7 @@ mod tests {
                 edited: false,
                 reply: None,
                 system: false,
+                call: None,
             });
         }
         let mut long = String::new();
@@ -2460,6 +2474,7 @@ mod tests {
             edited: false,
             reply: None,
             system: false,
+            call: None,
         });
         for index in 0..4u8 {
             messages.push(MessageView {
@@ -2475,6 +2490,7 @@ mod tests {
                 edited: false,
                 reply: None,
                 system: false,
+                call: None,
             });
         }
         harness.state.conversations.insert(CONTACT, messages);
@@ -2538,6 +2554,7 @@ mod tests {
                 edited: false,
                 reply: None,
                 system: false,
+                call: None,
             })
             .collect()
     }

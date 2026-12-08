@@ -85,6 +85,7 @@ impl Node {
             body,
         };
         ensure!(message.body.is_valid(), "message is empty, too long or the file is too large");
+        ensure!(!matches!(message.body, Body::Call(_)), "groups have no calls");
         let conversation = Self::conversation_of(&group);
         self.store.insert_group_message(
             &conversation,
@@ -97,7 +98,7 @@ impl Node {
             self.events.emit(Event::MessageAdded(view));
         }
         let payload = match message.body {
-            Body::Text(_) | Body::Reply { .. } => GroupPayload::Chat(message.clone()),
+            Body::Text(_) | Body::Reply { .. } | Body::Call(_) => GroupPayload::Chat(message.clone()),
             Body::File { name, data } => {
                 let key = random_secret();
                 let ciphertext = seal_with_key(&key, FILE_AAD, &data);

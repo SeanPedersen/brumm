@@ -4,6 +4,7 @@
 pub mod add_contact;
 pub mod avatar;
 pub mod bubble;
+pub mod call;
 pub mod chat;
 mod chat_search;
 pub mod composer;
@@ -26,6 +27,7 @@ pub mod qr;
 pub mod revoked;
 pub mod seed_phrase;
 pub mod sidebar;
+pub mod sound;
 pub mod starting;
 mod sync_hint;
 pub mod editing;
@@ -46,8 +48,11 @@ pub struct ViewState {
     pub group_info: group_info::GroupInfoView,
     pub logout: logout::LogoutView,
     pub chat: chat::ChatView,
+    pub call: call::CallUi,
     pub narrow: narrow::NarrowNav,
     pub drafts: HashMap<ConversationId, String>,
     pub search: String,
     pub remove_avatar_requested: bool,
+    /// The ☰ menu asked for the sound settings (they live in the app, not the view state).
+    pub sound_requested: bool,
 }

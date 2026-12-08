@@ -27,6 +27,8 @@ web-time = "1.1.0"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 brumm-host.workspace = true
+# Voice calls: cpal + Opus, loaded only when a call rings or starts.
+brumm-audio.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 directories.workspace = true
 tracing-subscriber = { workspace = true, features = ["default"] }

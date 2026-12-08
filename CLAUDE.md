@@ -166,6 +166,26 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
     1 000 generated members (signed Adds written into the stopped owner's DB) + 4 real nodes; timings and size limits
     via `NodeConfig::group_timing` (`TestNode::spawn_tuned`, `spawn_tuned_with`). Scale bench: `group/bench.rs` (ignored,
     run in release). Real network: `tests/network.rs group_over_relays_and_public_nostr` (ignored).
+- **Voice calls (#17): V1 native done** (SPEC.md §16). `Command::StartCall/AcceptCall/DeclineCall/HangUp/SetCallMuted`
+  → `Event::CallChanged(CallView)` (phase `Ringing → Connecting → Active → Ended(Option<CallOutcome>)`; `None` = taken on
+  another device). Signals `Payload::Call` go out directly (`seal_once`, no outbox/mailbox). Media: ALPN `brumm/call/1`, the
+  answering device dials and presents the token from the sealed offer, then Opus frames travel as QUIC datagrams
+  (`call/frame.rs`) into a jitter buffer (`call/jitter.rs`). Pure state machine `call/session.rs`, glue `node/calls/`. The core
+  only moves encoded frames through `CallAudio` (`NodeConfig::call_audio`; `None` on web and in headless hosts, so no
+  calls there). `crates/brumm-audio` (native): cpal + Opus (`opus` 0.3, system libopus via pkg-config on Linux; needs ALSA
+  headers), ring tones, everything on a per-call thread (startup untouched). `cargo run -p brumm-audio --example loopback` lets you hear yourself.
+  The caller stores the outcome as a `Body::Call` message under the call id; `AppState` turns it into the line text
+  (`ui/call.rs line_text`). UI: phone icon in a contact's header, a call bar with round vector-icon buttons (accept,
+  decline/hang up, mic toggle), ring/ringback tones, window attention on an incoming ring. Tests: `tests/calls.rs` (`FakeAudio`
+  in the harness). Not yet: browser (V2), echo cancellation (V3, use a headset), phone-sized call UI.
+  **Sound settings** (SPEC.md §16.1): `brumm-audio` runs a pure mic chain (`chain.rs`, `dsp/`: high-pass 90 Hz → input gain →
+  RNNoise via `nnnoiseless` → gate → AGC to −18 dBFS → limiter −1 dBFS) and a playback chain (volume + limiter); resampler is a
+  windowed sinc (`mix.rs`). `Controls` (shared atomics + generation counter for device switches) is created in `native.rs`, shared
+  by `DeviceAudio::new` and `ui/sound.rs` (☰ "Sound…", cog in the call bar: pickers, meter, switches, "Test microphone" =
+  `MicTest`, meter via `MicMonitor` while open). Saved as `sound-settings` (key = value) in the profile dir, read on first use.
+  Defaults: suppression + AGC on, gate off. Callbacks never allocate or block: `EncodedFrame` capture queue, `JitterBuffer::pop_into`
+  + `try_lock`. Diagnose noise with `cargo run -p brumm-audio --example loopback -- 6 --mute --dump DIR [--raw|--no-ns|--gate DB]`
+  (raw/processed/decoded WAVs + levels, floor, clipping, concealments); a raw floor above −40 dBFS means the system mic boost is too high.
 - **Emoji:** the system color emoji font (Noto Color Emoji, via `fc-match emoji` if it is not
   in a well-known path) is installed after the text fonts and before discovered fallbacks.
   Sans fonts that also contain emoji outlines (DejaVu Sans, Noto Sans Symbols 2) would otherwise
@@ -217,6 +237,8 @@ crates/brumm-core/        no UI; everything async/network/storage
   src/store/replies.rs    reply quotes: message_replies table, resolve to Live / Deleted / Unavailable
   src/node/edits.rs       edit own text messages: apply locally, reset ticks, send Edit / EditSync; receive_edit
   src/node/drain.rs       shutdown: post the whole outbox to the Nostr relays, capped wait
+  src/node/calls/         voice calls: signalling, timers, media connection (mod), datagram loop (media)
+  src/call/               pure call parts: session (state machine), frame, jitter, audio (CallAudio boundary)
   src/node/reconcile.rs   own-device consistency rounds: when to run, apply digest / have / missing messages
   src/node/groups/        group glue: mod (runtime, tick), ops, keys (epochs, rekeys, grants), messages, pending (op
                           logs by pointer: member fetch + Nostr chunks),
@@ -243,6 +265,7 @@ crates/brumm-core/        no UI; everything async/network/storage
   tests/mailbox.rs        e2e via in-memory Nostr relay: never online together, receipts
   tests/groups.rs         e2e: groups (kick, succession, catch-up, Nostr only, own devices, announcement)
   tests/large_group.rs    e2e: 1 000 generated members + 4 real nodes (pointer joins, blobs at size, peer ranking)
+  tests/calls.rs          e2e: call with synthetic audio, mute, decline, no answer, offline, answered elsewhere, busy
   tests/edits.rs          e2e: edit reaches contact + ticks restart, offline contact via mailbox, own devices + Notes, replies (live / edited / deleted quote)
   tests/consistency.rs    e2e: lost envelopes/deletes/sessions repaired, mailbox notes once + in order
                           (simulates losses by editing a stopped node's DB, `Stopped::sql`)
@@ -263,6 +286,9 @@ crates/brumm-cli/         binary `brumm-cli` (lib + bin); protocol in protocol.m
   tests/                  oneshot (bot ↔ app never online together), daemon (shared profile, restart cursor, policy),
                           concurrency (retry storms, racing starts, idle close races, kill -9, slow subscriber; DB integrity)
 python/                   `brumm` Python package (uv, stdlib only): client.py, aio.py, logging.py, tests/ (pytest vs real daemon)
+crates/brumm-audio/       native call audio (SPEC.md §16): device (cpal paths), call, codec (Opus + Framer), mix (sinc resampler),
+                          chain + dsp/ (highpass, denoise, gate, agc, limiter, floor), controls (live settings + meter),
+                          settings (file), mic_test, tones; examples/loopback.rs (WAV dumps)
 crates/brumm-worker/      browser only: runs brumm-core in a Web Worker (OPFS storage, message pump)
 crates/brumm-app/         eframe binary `brumm` (desktop + browser); index.html + Trunk.toml for the web
   src/main.rs             picks native.rs (window, --profile, window size) or web.rs (canvas, ?profile=)

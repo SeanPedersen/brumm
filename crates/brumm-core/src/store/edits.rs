@@ -11,8 +11,9 @@ use crate::{
     wire::{self, Body, Edit, EnvelopeId, MessageId},
 };
 
-/// postcard writes the enum variant index first; `Body::File` is variant 1.
-const FILE_BODY_TAG_HEX: &str = "x'01'";
+/// postcard writes the enum variant index first; `Body::File` is variant 1 and `Body::Call`
+/// variant 3. Only text messages can be edited.
+const UNEDITABLE_BODY_TAGS: &str = "x'01', x'03'";
 
 impl Store {
     /// Replaces the text of a stored text message when `edit` is newer than the last edit.
@@ -27,7 +28,7 @@ impl Store {
         let changed = self.db.execute(
             &format!(
                 "UPDATE messages SET body = ?3, edited_at_ms = ?4
-                 WHERE conversation = ?1 AND id = ?2 AND substr(body, 1, 1) != {FILE_BODY_TAG_HEX}
+                 WHERE conversation = ?1 AND id = ?2 AND substr(body, 1, 1) NOT IN ({UNEDITABLE_BODY_TAGS})
                    AND (?5 IS NULL OR direction = ?5)
                    AND (edited_at_ms IS NULL OR edited_at_ms < ?4)"
             ),

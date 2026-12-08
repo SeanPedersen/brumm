@@ -675,3 +675,75 @@ and a leaked profile exposes only its own chats. The protocol is unchanged: a bo
 - **Python** (`python/`): a stdlib-only client over the same socket; the wheel bundles the binary.
 - Measured: ~10 MB for the daemon, +23 MB for the first profile, +4 MB for each further one (cap 16 by default).
 - Limits: invites still need the inviter online (§5, M3); an invite created before the lock can still be accepted.
+
+## 16. Voice calls (#17, V1 native built)
+
+1:1 voice calls. V1 runs on desktop. The browser (V2: AudioWorklet ↔ worker, WebCodecs Opus) and native echo
+cancellation (V3) come later. One call at a time per device.
+
+- **Signalling** (`Payload::Call(CallSignal)`, appended): `Offer { call, token, sent_at_ms }`, `Cancel { reason }`,
+  `Decline { busy }`, `Hangup`. Sealed with Olm and sent **directly**, never through the outbox or a mailbox: a late
+  ring is worthless. An offer older than the ring timeout is ignored. Only contacts may signal, never our own devices.
+- **Ringing:** the caller rings every device of the contact. Answering means the callee device dials the caller on
+  the media ALPN; the first device whose token matches wins, and the rest get `Cancel(AnsweredElsewhere)`. A decline
+  from any device ends the call (`DeclinedElsewhere` to the rest). A device already in a call answers `Decline { busy }`.
+  Offers that cannot be delivered count the device as gone, and when all are gone the result is "no answer". Devices
+  without audio (browser) acknowledge but never ring. This deviates from the issue: the caller tells the other callee
+  devices, so no own-device sync is needed.
+- **Media** on its own ALPN `brumm/call/1`. The answering device opens one bi-stream with `MediaHello { call, token }`
+  (the 32-byte token was only inside the sealed offer, and the peer is authenticated by its `EndpointId`). The caller
+  accepts only the call it rings, from a rung device. Then both sides send QUIC datagrams:
+  `kind ‖ seq (u32 LE) ‖ Opus` (one 20 ms frame at 48 kHz mono, about 32 kbit/s, in-band FEC). Muted sides send
+  header-only silence frames, so the sequence and liveness continue. A side hangs up by closing the connection, and
+  silence for `media_idle` (15 s) ends the call.
+- **Jitter buffer** (`call/jitter.rs`, pure): playout starts at 3 frames (60 ms). Late frames are dropped. A gap
+  becomes `Conceal` with the next frame for FEC. Gaps over 100 ms go quiet. Latency above 300 ms is cut back to the
+  target, and a jump of over 1 s restarts playout.
+- **Call line:** only the caller records the outcome, as a `Body::Call(CallOutcome)` message under the call id
+  (sent at the ring start time) through the normal outbox. Every device on both sides therefore keeps one line per
+  call, offline callees included (via the mailbox). Call lines cannot be edited. Outcomes: `Completed { duration_ms }`,
+  `Cancelled`, `NoAnswer`, `Declined`, `Busy`, `Failed`.
+- **Code:** pure state machine `call/session.rs` (inputs → `Effect`s), framing `call/frame.rs`, audio boundary
+  `call/audio.rs` (`CallAudio`: the core moves encoded frames only, so it has no audio libraries), node glue
+  `node/calls/` (signals, timers as `Outcome`s, media loop task), transport `CallHandler` + `dial_call`.
+  `crates/brumm-audio`: cpal mic/speaker (chosen or default; 48 kHz or resampled, f32/i16), Opus via the system
+  libopus, synthesized ring and ringback tones, all on a thread that exists only during a call.
+- Timeouts (`CallTiming`): ring 45 s (callee +5 s grace), connect 20 s, media idle 15 s.
+
+### 16.1 Sound settings and microphone processing (native)
+
+Testers heard loud background noise. Diagnosis (`loopback --dump`, raw vs processed vs decoded WAVs): on the
+test laptop the system mixer had +60 dB of microphone gain (Mic Boost +30, Capture +30), so the raw floor sat at
+−14…−18 dBFS (a quiet room: ≈ −60) with hum, fan noise, broadband hiss and clipping, all before brumm. Our path ran
+native 48 kHz f32 mono (no conversion) with no concealment. Pipeline bugs fixed anyway: the linear resampler (no
+low-pass: aliasing/images on 44.1 kHz devices) became a 48-tap windowed sinc; decoded audio above full scale (Opus
+overshoot, +3.5 dBFS seen) now goes through a playback limiter; the speaker callback waited on the jitter-buffer
+mutex and freed packets, the mic callback allocated a `Vec` per packet.
+
+- **Microphone chain** (`brumm-audio/src/chain.rs`, stages in `dsp/`, all pure, 20 ms frames at 48 kHz mono):
+  high-pass 90 Hz (2nd-order Butterworth) → raw noise floor (minimum tracking) → input gain → RNNoise
+  (`nnnoiseless`, pure Rust, two 480-sample frames; also the speech probability) → level meter → noise gate
+  (threshold, 250 ms hold, 4 dB hysteresis) → automatic gain (speech to −18 dBFS RMS, −20…+20 dB, learns only
+  from speech frames, ≤ 8 dB/s up) → limiter (−1 dBFS, instant attack: never clips) → Opus. RNNoise adds 10 ms;
+  switched off it still runs (for the speech probability) and outputs the input delayed by the same 10 ms.
+  It removes room-like noise almost completely but flat broadband hiss only by some dB.
+- **Why RNNoise** (not webrtc-audio-processing): pure Rust (no meson/C++ on macOS/Windows), ~3 % of a core,
+  ~90 KB of weights, fits the frame size, builds for wasm. WebRTC's AEC3/AGC2 stay the option for echo
+  cancellation (V3). The browser (V2) gets suppression, AGC and AEC from `getUserMedia` constraints.
+- **Defaults** (meant to just work): high-pass and limiters always on; suppression on; automatic gain on; gate
+  off (on top of suppression it mostly cuts word endings), threshold −50 dBFS; input gain 0 dB; output 100 %.
+- **Live settings** (`Controls`): the UI's `SoundSettings` go into atomics the callbacks read each frame (no
+  restart); a new device bumps a generation counter and the stream thread (not a callback) reopens the streams. A
+  chosen device that is missing falls back to the default. The chain publishes each frame's level, gate state,
+  clipping count and raw floor for the meter.
+- **Real-time safety:** callbacks never allocate (buffers reserved at open; RNNoise's FFT plan is made once per
+  thread on its first frame) and never wait on a lock: captured frames travel as inline `EncodedFrame`s, the speaker
+  `try_lock`s the jitter buffer and `pop_into`s the packet into its own buffer (spent payloads are freed by the next
+  network-side `push`); a missed lock plays one silent step.
+- **Persistence:** `sound-settings` in the profile dir, `key = value` lines, read on first use (a call, a ring, the
+  settings window), never at startup; unknown keys ignored, bad values default. Not eframe persistence.
+- **UI** (`brumm-app/src/ui/sound.rs`, ☰ "Sound…" and the cog in the call bar): device pickers (listed on a
+  thread), input volume, level meter (−60…0 dBFS, clipping lamp, gate threshold line), the three switches, "Test
+  microphone" (5 s through chain + Opus encode/decode, then played back), output volume, a headset hint, and a
+  warning when the raw floor stays above −40 dBFS (system gain/boost too high). While the window is open and no
+  call runs, a `MicMonitor` keeps the microphone open for the meter.

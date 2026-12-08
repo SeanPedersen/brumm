@@ -12,6 +12,10 @@ pub use crate::{
     conversation::{ConversationId, GroupId},
     group::Role,
 };
+pub use crate::{
+    call::session::Phase as CallPhase,
+    wire::{CallId, CallOutcome},
+};
 use crate::{identity::UserKey, wire::MessageId};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,6 +210,24 @@ pub enum Command {
     /// The app came back (browser tab visible again, network online): reconnect the mailbox
     /// relays, fetch letters missed meanwhile, and retry the outbox.
     Resume,
+    /// Rings every device of a contact (SPEC.md §16). Answered with [`Event::CallChanged`].
+    StartCall {
+        contact: UserKey,
+    },
+    AcceptCall {
+        call: CallId,
+    },
+    DeclineCall {
+        call: CallId,
+    },
+    /// Ends the call in any phase (cancels a ringing outgoing call).
+    HangUp {
+        call: CallId,
+    },
+    SetCallMuted {
+        call: CallId,
+        muted: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,6 +370,8 @@ pub enum Event {
         /// Members matching `query`.
         total: u32,
     },
+    /// The call ringing or running changed. After a [`CallPhase::Ended`] there is no call.
+    CallChanged(CallView),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,6 +479,16 @@ pub struct ContactView {
     pub added_at_ms: u64,
 }
 
+/// The current call, as the UI shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallView {
+    pub id: CallId,
+    pub peer: UserKey,
+    pub outgoing: bool,
+    pub phase: CallPhase,
+    pub muted: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageView {
     pub id: MessageId,
@@ -474,6 +508,8 @@ pub struct MessageView {
     pub sender: Option<SenderView>,
     /// Groups: a line about the group itself ("Bob joined"), not a message.
     pub system: bool,
+    /// A voice call line (`text` is empty); the outcome as the caller saw it.
+    pub call: Option<CallOutcome>,
 }
 
 /// The quote above a reply. It follows the original: an edit shows up here, a deleted original

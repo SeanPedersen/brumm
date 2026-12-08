@@ -42,7 +42,11 @@ impl Node {
         let device_secret = SecretKey::generate();
         let (mut crypto, fallback_key) = DeviceCrypto::generate(&device_secret.to_bytes());
         let one_time_key = crypto.new_one_time_key_unsaved();
-        let transport = Transport::start(device_secret.clone(), self.inbound_tx.clone());
+        let transport = Transport::start(
+            device_secret.clone(),
+            self.inbound_tx.clone(),
+            self.calls_tx.clone(),
+        );
         let ticket = LinkTicket::new(
             transport.addr().await?,
             rand::random(),

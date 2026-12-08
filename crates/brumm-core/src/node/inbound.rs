@@ -157,6 +157,7 @@ impl Node {
                 self.receive_group_welcome(owner, *welcome)?
             }
             (Payload::GroupSync(sync), true) => self.receive_group_sync(*sync)?,
+            (Payload::Call(signal), false) => self.receive_call_signal(from, owner, signal)?,
             (payload, _) => {
                 tracing::warn!(
                     ?payload,

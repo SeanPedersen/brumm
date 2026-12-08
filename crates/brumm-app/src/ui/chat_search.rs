@@ -440,6 +440,7 @@ mod tests {
             edited: false,
             reply: None,
             system: false,
+            call: None,
         }
     }
 

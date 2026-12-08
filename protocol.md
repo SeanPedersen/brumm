@@ -80,12 +80,15 @@ Room       {"id", "kind": "notes"|"direct"|"group", "name",
             "group"?: {"members", "role": "owner"|"admin"|"member", "active", "announcement"}}
 Message    {"id", "room", "direction": "in"|"out", "text", "sent_at_ms",
             "status": "pending"|"sent"|"delivered"|"failed",
-            "file"?: {"name", "size"}, "sender"?: {"user", "name"}, "system"?: true, "cursor"?}
+            "file"?: {"name", "size"}, "sender"?: {"user", "name"}, "system"?: true,
+            "call"?: {"outcome": "completed"|"cancelled"|"no_answer"|"declined"|"busy"|"failed",
+                      "duration_ms"?}, "cursor"?}
 Invitation {"room", "name", "inviter", "inviter_name", "members", "stage"}
 Policy     {"locked": false, "allow": [user], "auto_accept": true}
 ```
-`sender` is set in groups; `system` marks a line about the group itself ("Bob joined"). Read results never
-carry file bytes.
+`sender` is set in groups; `system` marks a line about the group itself ("Bob joined"). `call` marks a voice
+call line (empty `text`; the outcome as the caller saw it). Headless hosts cannot place or take calls. Read
+results never carry file bytes.
 
 ## Notifications
 ```json

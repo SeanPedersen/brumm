@@ -1,0 +1,417 @@
+//! Voice call glue (SPEC.md §16): runs the pure [`Call`] state machine against the network.
+//! Signals go out sealed and directly (no outbox, no mailbox: a late ring is worthless), the
+//! answering device's media connection arrives through the transport's call ALPN, timers come
+//! back as `Outcome`s, and the media loop runs in its own task ([`media`]). One call at a time.
+
+mod media;
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use iroh::{EndpointId, endpoint::Connection};
+use n0_future::{task, time};
+
+use super::{Node, Outcome};
+use crate::{
+    api::{CallView, ConversationId, Event},
+    call::{
+        HANGUP_CODE, MediaHello,
+        session::{Call, DeviceKey, Effect, Phase, Role, Timer},
+    },
+    clock::now_ms,
+    identity::UserKey,
+    transport::InboundCall,
+    wire::{Body, CallId, CallSignal, ChatMessage, Payload, RejectReason, Reply},
+};
+use media::MediaHandle;
+
+/// Timeouts of a call; shorter in tests.
+#[derive(Debug, Clone, Copy)]
+pub struct CallTiming {
+    /// The caller gives up ringing after this.
+    pub ring: Duration,
+    /// An accepting device gives up when the media connection does not stand by then.
+    pub connect: Duration,
+    /// A call ends when nothing arrived from the peer for this long.
+    pub media_idle: Duration,
+}
+
+impl Default for CallTiming {
+    fn default() -> Self {
+        Self {
+            ring: Duration::from_secs(45),
+            connect: Duration::from_secs(20),
+            media_idle: Duration::from_secs(15),
+        }
+    }
+}
+
+/// A callee stops ringing this long after the caller should have given up (whose cancel
+/// normally arrives first).
+const CALLEE_RING_GRACE: Duration = Duration::from_secs(5);
+
+pub(super) struct ActiveCall {
+    call: Call,
+    /// Present while the media loop runs; dropping it hangs up.
+    media: Option<MediaHandle>,
+    /// Phase and mute state the UI was last told about.
+    shown: Option<(Phase, bool)>,
+}
+
+impl ActiveCall {
+    fn new(call: Call) -> Self {
+        Self {
+            call,
+            media: None,
+            shown: None,
+        }
+    }
+}
+
+impl Node {
+    /// [`crate::api::Command::StartCall`].
+    pub(super) fn start_call(&mut self, contact: UserKey) -> Result<()> {
+        let me = self.active_me()?.user_key();
+        ensure!(contact != me, "you cannot call yourself");
+        ensure!(
+            self.call_audio.is_some(),
+            "calls are not available on this device yet"
+        );
+        ensure!(self.call.is_none(), "you are already in a call");
+        self.store.contact(&contact)?.context("unknown contact")?;
+        let devices: Vec<DeviceKey> = self
+            .store
+            .devices_of(&contact)?
+            .iter()
+            .map(|entry| *entry.device_id().as_bytes())
+            .collect();
+        ensure!(!devices.is_empty(), "this contact has no devices");
+        let (call, effects) =
+            Call::outgoing(rand::random(), rand::random(), contact, devices, now_ms());
+        self.call = Some(ActiveCall::new(call));
+        self.run_call(effects)
+    }
+
+    pub(super) fn accept_call(&mut self, id: CallId) -> Result<()> {
+        let effects = self.call_mut(&id).map(Call::accept).unwrap_or_default();
+        self.run_call(effects)
+    }
+
+    pub(super) fn decline_call(&mut self, id: CallId) -> Result<()> {
+        let effects = self.call_mut(&id).map(Call::decline).unwrap_or_default();
+        self.run_call(effects)
+    }
+
+    pub(super) fn hang_up(&mut self, id: CallId) -> Result<()> {
+        let now = now_ms();
+        let effects = self
+            .call_mut(&id)
+            .map(|call| call.hang_up(now))
+            .unwrap_or_default();
+        self.run_call(effects)
+    }
+
+    /// Ends whatever call is on (log-out).
+    pub(super) fn hang_up_any(&mut self) -> Result<()> {
+        match self.call.as_ref().map(|active| active.call.id) {
+            Some(id) => self.hang_up(id),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn set_call_muted(&mut self, id: CallId, muted: bool) -> Result<()> {
+        let Some(active) = self.call.as_mut().filter(|active| active.call.id == id) else {
+            return Ok(());
+        };
+        active.call.muted = muted;
+        if let Some(media) = &active.media {
+            media.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.run_call(Vec::new())
+    }
+
+    /// A [`CallSignal`] from `from`, a device of the contact `owner`.
+    pub(super) fn receive_call_signal(
+        &mut self,
+        from: EndpointId,
+        owner: UserKey,
+        signal: CallSignal,
+    ) -> Result<bool> {
+        if self.store.contact(&owner)?.is_none() {
+            return Ok(false);
+        }
+        let device = *from.as_bytes();
+        if let CallSignal::Offer {
+            call,
+            token,
+            sent_at_ms,
+        } = signal
+        {
+            return self.receive_offer(device, owner, call, token, sent_at_ms);
+        }
+        let effects = match self.call.as_mut() {
+            Some(active) if active.call.peer == owner => active.call.signal(device, &signal),
+            _ => Vec::new(),
+        };
+        self.run_call(effects)?;
+        Ok(true)
+    }
+
+    fn receive_offer(
+        &mut self,
+        device: DeviceKey,
+        owner: UserKey,
+        id: CallId,
+        token: crate::wire::CallToken,
+        sent_at_ms: u64,
+    ) -> Result<bool> {
+        let now = now_ms();
+        let ring_ms = self.call_timing.ring.as_millis() as u64;
+        // A late offer (delayed, or replayed from an old ciphertext) must not ring.
+        let fresh = sent_at_ms.abs_diff(now) <= ring_ms;
+        if !fresh || self.call_audio.is_none() || self.logging_out || self.active_me().is_err() {
+            return Ok(true);
+        }
+        match &self.call {
+            Some(active) if active.call.id == id => return Ok(true),
+            Some(_) => {
+                self.send_call_signal(device, CallSignal::Decline { call: id, busy: true }, false)?;
+                return Ok(true);
+            }
+            None => {}
+        }
+        let (call, effects) = Call::incoming(id, token, owner, device, now);
+        self.call = Some(ActiveCall::new(call));
+        self.run_call(effects)?;
+        Ok(true)
+    }
+
+    /// The media connection of a device answering our call.
+    pub(super) fn receive_call_connection(&mut self, inbound: InboundCall) -> Result<()> {
+        let device = *inbound.from.as_bytes();
+        let effects = self.call.as_mut().and_then(|active| {
+            let matches =
+                active.call.id == inbound.hello.call && active.call.token == inbound.hello.token;
+            matches
+                .then(|| active.call.answered(device, now_ms()))
+                .flatten()
+        });
+        let Some(effects) = effects else {
+            let _ = inbound.decision.send(false);
+            return Ok(());
+        };
+        let _ = inbound.decision.send(true);
+        self.start_media(inbound.connection);
+        self.run_call(effects)
+    }
+
+    pub(super) fn finish_call_dial(&mut self, id: CallId, result: Result<Connection>) -> Result<()> {
+        let now = now_ms();
+        let Some(active) = self.call.as_mut().filter(|active| active.call.id == id) else {
+            if let Ok(connection) = result {
+                connection.close(HANGUP_CODE.into(), b"hangup");
+            }
+            return Ok(());
+        };
+        match result {
+            Ok(connection) if active.call.connected(now) => {
+                self.start_media(connection);
+                self.run_call(Vec::new())
+            }
+            Ok(connection) => {
+                connection.close(HANGUP_CODE.into(), b"hangup");
+                Ok(())
+            }
+            Err(err) => {
+                tracing::info!(?err, "could not connect the call");
+                let effects = active.call.media_ended(now);
+                self.run_call(effects)
+            }
+        }
+    }
+
+    pub(super) fn finish_call_media(&mut self, id: CallId) -> Result<()> {
+        let now = now_ms();
+        let effects = self
+            .call_mut(&id)
+            .map(|call| call.media_ended(now))
+            .unwrap_or_default();
+        self.run_call(effects)
+    }
+
+    pub(super) fn finish_call_timer(&mut self, id: CallId, timer: Timer) -> Result<()> {
+        let effects = self
+            .call_mut(&id)
+            .map(|call| call.timer(timer))
+            .unwrap_or_default();
+        self.run_call(effects)
+    }
+
+    pub(super) fn finish_call_signal(
+        &mut self,
+        device: EndpointId,
+        signal: CallSignal,
+        sealed_at_ms: u64,
+        retried: bool,
+        reply: Result<Reply>,
+    ) -> Result<()> {
+        match reply {
+            Ok(Reply::Ack { .. }) => return Ok(()),
+            Ok(Reply::Rejected(RejectReason::Undecryptable)) if !retried => {
+                if let Some(entry) = self.store.device_entry(&device)? {
+                    self.ensure_fresh_session(&entry, sealed_at_ms)?;
+                    return self.send_call_signal(*device.as_bytes(), signal, true);
+                }
+            }
+            other => tracing::debug!(%device, ?other, "call signal not delivered"),
+        }
+        if !matches!(signal, CallSignal::Offer { .. }) {
+            return Ok(());
+        }
+        let effects = self
+            .call_mut(&signal.call())
+            .map(|call| call.unreachable(*device.as_bytes()))
+            .unwrap_or_default();
+        self.run_call(effects)
+    }
+
+    fn call_mut(&mut self, id: &CallId) -> Option<&mut Call> {
+        self.call
+            .as_mut()
+            .map(|active| &mut active.call)
+            .filter(|call| call.id == *id)
+    }
+
+    /// Carries out `effects` of the active call, then tells the UI if it changed.
+    fn run_call(&mut self, effects: Vec<Effect>) -> Result<()> {
+        let Some(id) = self.call.as_ref().map(|active| active.call.id) else {
+            return Ok(());
+        };
+        for effect in effects {
+            match effect {
+                Effect::Signal { device, signal } => self.send_call_signal(device, signal, false)?,
+                Effect::Dial { device } => self.dial_call(device)?,
+                Effect::StopMedia => {
+                    if let Some(active) = self.call.as_mut() {
+                        active.media = None;
+                    }
+                }
+                Effect::Record(outcome) => self.record_call(outcome)?,
+                Effect::Start(timer) => self.start_call_timer(id, timer),
+            }
+        }
+        self.emit_call();
+        Ok(())
+    }
+
+    /// Emits the call's state if the UI has not seen it; an ended call is dropped afterwards
+    /// (its media with it).
+    fn emit_call(&mut self) {
+        let Some(active) = &mut self.call else { return };
+        let state = (active.call.phase, active.call.muted);
+        if active.shown == Some(state) {
+            return;
+        }
+        active.shown = Some(state);
+        let call = &active.call;
+        self.events.emit(Event::CallChanged(CallView {
+            id: call.id,
+            peer: call.peer,
+            outgoing: call.is_outgoing(),
+            phase: call.phase,
+            muted: call.muted,
+        }));
+        if call.is_ended() {
+            self.call = None;
+        }
+    }
+
+    fn send_call_signal(&mut self, device: DeviceKey, signal: CallSignal, retried: bool) -> Result<()> {
+        let device = EndpointId::from_bytes(&device)?;
+        let Some(entry) = self.store.device_entry(&device)? else {
+            return Ok(());
+        };
+        let sealed_at_ms = now_ms();
+        let sealed = self.seal_once(&entry, Payload::Call(signal.clone()))?;
+        let transport = self.me()?.transport.clone();
+        let outcomes = self.outcomes_tx.clone();
+        task::spawn(async move {
+            let reply = transport
+                .request(device, &crate::wire::Frame::Sealed(sealed))
+                .await;
+            let _ = outcomes.send(Outcome::CallSignal {
+                device,
+                signal,
+                sealed_at_ms,
+                retried,
+                reply,
+            });
+        });
+        Ok(())
+    }
+
+    fn dial_call(&mut self, device: DeviceKey) -> Result<()> {
+        let Some(active) = &self.call else { return Ok(()) };
+        let hello = MediaHello {
+            call: active.call.id,
+            token: active.call.token,
+        };
+        let device = EndpointId::from_bytes(&device)?;
+        let transport = self.me()?.transport.clone();
+        let outcomes = self.outcomes_tx.clone();
+        task::spawn(async move {
+            let result = transport.dial_call(device, &hello).await;
+            let _ = outcomes.send(Outcome::CallDialed {
+                call: hello.call,
+                result,
+            });
+        });
+        Ok(())
+    }
+
+    fn start_media(&mut self, connection: Connection) {
+        let (Some(active), Some(audio)) = (self.call.as_mut(), self.call_audio.clone()) else {
+            connection.close(HANGUP_CODE.into(), b"no audio");
+            return;
+        };
+        let (handle, stopped, muted) = MediaHandle::new(active.call.muted);
+        active.media = Some(handle);
+        let id = active.call.id;
+        let idle_timeout = self.call_timing.media_idle;
+        let outcomes = self.outcomes_tx.clone();
+        task::spawn(async move {
+            let end = media::run(connection, audio, muted, stopped, idle_timeout).await;
+            tracing::info!(?end, "call media ended");
+            let _ = outcomes.send(Outcome::CallMediaEnded { call: id });
+        });
+    }
+
+    fn start_call_timer(&self, id: CallId, timer: Timer) {
+        let Some(active) = &self.call else { return };
+        let delay = match (timer, &active.call.role) {
+            (Timer::Ring, Role::Caller { .. }) => self.call_timing.ring,
+            (Timer::Ring, Role::Callee { .. }) => self.call_timing.ring + CALLEE_RING_GRACE,
+            (Timer::Connect, _) => self.call_timing.connect,
+        };
+        let outcomes = self.outcomes_tx.clone();
+        task::spawn(async move {
+            time::sleep(delay).await;
+            let _ = outcomes.send(Outcome::CallTimer { call: id, timer });
+        });
+    }
+
+    /// Caller: the call's line in the chat, sent like a message under the call id.
+    fn record_call(&mut self, outcome: crate::wire::CallOutcome) -> Result<()> {
+        let Some(active) = &self.call else { return Ok(()) };
+        let message = ChatMessage {
+            id: active.call.id,
+            sent_at_ms: active.call.started_ms,
+            body: Body::Call(outcome),
+        };
+        let conversation = ConversationId::Direct(active.call.peer);
+        if self.store.message_known(&conversation, &message.id)? {
+            return Ok(());
+        }
+        self.send_chat_message(conversation, message)
+    }
+}

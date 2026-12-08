@@ -18,6 +18,7 @@ const LOGOUT_GRACE: Duration = Duration::from_secs(20);
 
 impl Node {
     pub(super) fn begin_logout(&mut self) -> Result<()> {
+        self.hang_up_any()?;
         self.logging_out = true;
         let outcomes = self.outcomes_tx.clone();
         n0_future::task::spawn(async move {
@@ -57,12 +58,18 @@ impl Node {
             me,
             link_target,
             reconcile_interval,
+            group_timing,
+            call_audio,
+            call_timing,
             ..
         } = self;
         shutdown_network(me, link_target).await;
         store.wipe()?;
         tracing::info!("logged out; local data erased");
-        let fresh = Node::with_store(store, events.clone(), mailbox_relays, reconcile_interval);
+        let mut fresh = Node::with_store(store, events.clone(), mailbox_relays, reconcile_interval);
+        fresh.group_timing = group_timing;
+        fresh.call_audio = call_audio;
+        fresh.call_timing = call_timing;
         events.emit(Event::LoggedOut);
         Ok(fresh)
     }

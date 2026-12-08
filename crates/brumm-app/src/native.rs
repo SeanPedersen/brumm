@@ -46,8 +46,10 @@ pub fn main() -> Result<()> {
         "brumm",
         options,
         Box::new(move |cc| {
-            let core = CoreBridge::start(data_dir, cc.egui_ctx.clone());
-            Ok(Box::new(app::BrummApp::new(cc, core, window_size)))
+            // Not read yet: the file is opened by the first call or the settings window.
+            let sound = brumm_audio::Controls::new(data_dir.join(brumm_audio::settings::FILE_NAME));
+            let core = CoreBridge::start(data_dir, sound.clone(), cc.egui_ctx.clone());
+            Ok(Box::new(app::BrummApp::new(cc, core, window_size, sound)))
         }),
     );
     // The window is gone; the unsent messages still have to reach the relays.

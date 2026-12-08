@@ -20,6 +20,8 @@ pub struct BrummApp {
     #[cfg(not(target_family = "wasm"))]
     window_size: WindowSize,
     previews: PreviewLoader,
+    /// Sound settings: outlive the view state (a log-out keeps them).
+    sound: ui::sound::SoundUi,
 }
 
 impl BrummApp {
@@ -27,6 +29,7 @@ impl BrummApp {
         cc: &eframe::CreationContext<'_>,
         core: CoreBridge,
         #[cfg(not(target_family = "wasm"))] window_size: WindowSize,
+        #[cfg(not(target_family = "wasm"))] sound: brumm_audio::Controls,
     ) -> Self {
         ui::theme::apply(&cc.egui_ctx);
         // After the text fonts, before any sans-serif fallback that also has emoji outlines.
@@ -40,6 +43,10 @@ impl BrummApp {
             #[cfg(not(target_family = "wasm"))]
             window_size,
             previews: PreviewLoader::start(),
+            #[cfg(not(target_family = "wasm"))]
+            sound: ui::sound::SoundUi::new(sound),
+            #[cfg(target_family = "wasm")]
+            sound: ui::sound::SoundUi,
         }
     }
 }
@@ -102,7 +109,18 @@ impl eframe::App for BrummApp {
                 &mut commands,
             ),
             Phase::Main => {
-                ui::main_screen::show(ui, &mut self.state, &mut self.view, &mut commands)
+                ui::call::show_bar(
+                    ui,
+                    &mut self.state,
+                    &mut self.view.call,
+                    &mut self.sound,
+                    &mut commands,
+                );
+                ui::main_screen::show(ui, &mut self.state, &mut self.view, &mut commands);
+                if std::mem::take(&mut self.view.sound_requested) {
+                    self.sound.open();
+                }
+                self.sound.show(ui.ctx(), !ui::call::idle(&self.state));
             }
             Phase::Revoked => ui::revoked::show(ui, &mut self.state, &mut commands),
         }

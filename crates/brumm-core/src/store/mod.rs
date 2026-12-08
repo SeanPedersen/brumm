@@ -1714,17 +1714,19 @@ fn contact_from_row(row: &rusqlite::Row) -> rusqlite::Result<ContactView> {
 
 fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
     let blob: &[u8] = row.get_ref(3)?.as_blob()?;
-    let (text, attachment) = match file_head(blob) {
-        Some((name, size)) => (String::new(), Some(AttachmentView { name, size })),
+    let (text, attachment, call) = match file_head(blob) {
+        Some((name, size)) => (String::new(), Some(AttachmentView { name, size }), None),
         None => match body_from_blob(row, 3)? {
-            Body::Text(text) | Body::Reply { text, .. } => (text, None),
+            Body::Text(text) | Body::Reply { text, .. } => (text, None, None),
             Body::File { name, data } => (
                 String::new(),
                 Some(AttachmentView {
                     name,
                     size: data.len(),
                 }),
+                None,
             ),
+            Body::Call(outcome) => (String::new(), None, Some(outcome)),
         },
     };
     let sender: Option<Vec<u8>> = row.get(6)?;
@@ -1751,6 +1753,7 @@ fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         reply: None,
         sender,
         system,
+        call,
     })
 }
 

@@ -298,6 +298,7 @@ mod tests {
             reply: None,
             sender: None,
             system: false,
+            call: None,
         }
     }
 
