@@ -2,6 +2,10 @@
 //! inserts a newline, and the send button is backed by a real DOM element: a tap on the canvas
 //! makes the browser move focus away from the hidden text input, which closes the keyboard. A
 //! transparent element that swallows the press keeps the input focused.
+//!
+//! Touch is decided by the input, not the platform: a native build on a Linux phone (or a laptop
+//! with a touchscreen) gets fingers too. egui backends emit `Event::Touch` next to the pointer
+//! events they emulate for the first finger, so the latest input says which one is in use.
 
 #[cfg(target_family = "wasm")]
 mod imp {
@@ -43,7 +47,7 @@ mod imp {
         static OVERLAY: RefCell<Overlay> = RefCell::new(Overlay::default());
     }
 
-    pub fn is_touch_device() -> bool {
+    pub fn coarse_pointer() -> bool {
         static COARSE: OnceLock<bool> = OnceLock::new();
         *COARSE.get_or_init(|| {
             web_sys::window()
@@ -59,7 +63,7 @@ mod imp {
 
     /// The send button is drawn at `rect` (canvas points) this frame.
     pub fn send_button_at(ctx: &egui::Context, rect: egui::Rect) {
-        if !is_touch_device() {
+        if !super::is_touch_device(ctx) {
             return;
         }
         OVERLAY.with_borrow_mut(|overlay| {
@@ -75,7 +79,7 @@ mod imp {
     /// So the handlers below act on a lifted finger over this rect right away: a tap focuses the
     /// hidden text input, a long press reads the clipboard (Safari's own "Paste" bubble) into the draft.
     pub fn composer_input_at(ctx: &egui::Context, rect: egui::Rect) {
-        if !is_touch_device() {
+        if !super::is_touch_device(ctx) {
             return;
         }
         INPUT_RECT.set(Some(rect));
@@ -224,7 +228,7 @@ mod imp {
 
 #[cfg(not(target_family = "wasm"))]
 mod imp {
-    pub fn is_touch_device() -> bool {
+    pub fn coarse_pointer() -> bool {
         false
     }
 
@@ -241,6 +245,42 @@ mod imp {
     }
 }
 
-pub use imp::{
-    begin_frame, composer_input_at, end_frame, is_touch_device, send_button_at, take_send_tap,
-};
+pub use imp::{composer_input_at, end_frame, send_button_at, take_send_tap};
+
+/// egui temp data: whether the latest pointer input came from a finger.
+fn last_input_touch_id() -> egui::Id {
+    egui::Id::NULL.with("last_input_touch")
+}
+
+/// Call once per frame, before any widget asks `is_touch_device`.
+pub fn begin_frame(ctx: &egui::Context) {
+    imp::begin_frame();
+    observe_input(ctx);
+}
+
+/// A frame with touch events means touch. Mouse motion or a wheel while no finger is down means
+/// a mouse. Emulated pointer events arrive in the same frame as their touch event, so they never
+/// flip the state back.
+pub fn observe_input(ctx: &egui::Context) {
+    let observed = ctx.input(|input| {
+        let events = &input.raw.events;
+        if events.iter().any(|event| matches!(event, egui::Event::Touch { .. })) {
+            return Some(true);
+        }
+        let mouse_used = !input.any_touches()
+            && events.iter().any(|event| {
+                matches!(event, egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. })
+            });
+        mouse_used.then_some(false)
+    });
+    if let Some(touch) = observed {
+        ctx.data_mut(|data| data.insert_temp(last_input_touch_id(), touch));
+    }
+}
+
+/// True while the user works with fingers: a phone browser (coarse pointer) or the latest
+/// input was a touch.
+pub fn is_touch_device(ctx: &egui::Context) -> bool {
+    imp::coarse_pointer()
+        || ctx.data(|data| data.get_temp(last_input_touch_id()).unwrap_or(false))
+}

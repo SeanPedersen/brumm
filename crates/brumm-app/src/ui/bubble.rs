@@ -401,7 +401,7 @@ fn context_menu(
     selected: bool,
     actions: &mut Vec<Action>,
 ) {
-    if touch::is_touch_device() {
+    if touch::is_touch_device(ui.ctx()) {
         enlarge_for_touch(ui);
     }
     reaction_bar(ui, &message.reactions, actions);

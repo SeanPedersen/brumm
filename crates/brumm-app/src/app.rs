@@ -91,7 +91,7 @@ impl eframe::App for BrummApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut commands: Vec<Command> = Vec::new();
-        crate::touch::begin_frame();
+        crate::touch::begin_frame(ui.ctx());
         ui::errors::show(ui, &mut self.state);
         match self.state.phase() {
             Phase::Starting => ui::starting::show(ui),

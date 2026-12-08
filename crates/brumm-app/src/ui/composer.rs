@@ -65,7 +65,7 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
     let input_id = ui.make_persistent_id(("composer", conversation));
     let had_focus = ui.memory(|memory| memory.has_focus(input_id));
     // On touch devices Enter belongs to the text field (newline); the send button sends.
-    let enter_sends = !touch::is_touch_device();
+    let enter_sends = !touch::is_touch_device(ui.ctx());
     let enter_pressed = had_focus
         && enter_sends
         && ui.input_mut(|input| {
@@ -268,7 +268,7 @@ pub fn paste_menu_requested_id() -> egui::Id {
 
 /// Right-click menu of the input. Paste is resolved in the main screen, which can also send copied files.
 fn paste_menu(response: &egui::Response, input_id: egui::Id) {
-    if touch::is_touch_device() {
+    if cfg!(target_family = "wasm") && touch::is_touch_device(&response.ctx) {
         return; // `touch.rs` reads the clipboard on a long press
     }
     response.context_menu(|ui| {

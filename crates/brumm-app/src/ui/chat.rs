@@ -181,6 +181,8 @@ struct Press {
     /// Selection before the gesture, kept when Ctrl is held so a drag adds to it.
     base: Vec<MessageId>,
     dragging: bool,
+    /// Started by a finger: moving it scrolls, it never drag-selects.
+    touch: bool,
 }
 
 /// Where one visible message row sits this frame.
@@ -273,7 +275,7 @@ pub fn show(
     // middle of a scroll) when the user only wants to read.
     let grab_focus = chat.pending_focus == Some(conversation)
         && !chat.search.is_active()
-        && !touch::is_touch_device();
+        && !touch::is_touch_device(ui.ctx());
     if let Some(id) = chat.reply_request.take()
         && let Some(target) = messages.iter().find(|message| message.id == id)
         && !target.system
@@ -1531,16 +1533,17 @@ fn handle_pointer(
             input.pointer.primary_pressed(),
             input.pointer.primary_down(),
             input.pointer.primary_released(),
-            input.pointer.latest_pos(),
+            // Not `latest_pos`: a lifted finger sends `PointerGone` in its release frame.
+            input.pointer.interact_pos(),
             input.modifiers,
         )
     });
     let Some(position) = position else { return };
-    let touch = touch::is_touch_device();
     let selecting = chat.is_selecting();
     let in_viewport = ui.clip_rect().contains(position);
 
     if pressed && in_viewport {
+        let touch = touch::is_touch_device(ui.ctx());
         chat.press = slots
             .iter()
             .find(|slot| {
@@ -1556,14 +1559,13 @@ fn handle_pointer(
                     Vec::new()
                 },
                 dragging: false,
+                touch,
             });
     }
     // Touch: moving the finger is scrolling, never a selection gesture.
-    if touch
-        && chat
-            .press
-            .as_ref()
-            .is_some_and(|press| (position - press.origin).length() > TOUCH_MOVE_SLOP)
+    if chat.press.as_ref().is_some_and(|press| {
+        press.touch && (position - press.origin).length() > TOUCH_MOVE_SLOP
+    })
     {
         chat.press = None;
     }
@@ -1571,7 +1573,7 @@ fn handle_pointer(
         return;
     };
 
-    if down && !touch {
+    if down && !press.touch {
         let current = row_nearest_to(slots, position.y);
         let moved = (position - press.origin).length() > DRAG_START_DISTANCE;
         if moved && current.is_some_and(|current| current != press.anchor) {
@@ -1593,7 +1595,7 @@ fn handle_pointer(
         chat.last_clicked = Some(press.anchor);
         return;
     }
-    let slop = if touch {
+    let slop = if press.touch {
         TOUCH_MOVE_SLOP
     } else {
         DRAG_START_DISTANCE
@@ -1784,12 +1786,12 @@ const SWIPE_HORIZONTAL_DOMINANCE: f32 = 2.0;
 
 /// Touch: a swipe to the left over a message answers it, like Telegram.
 fn handle_swipe_to_reply(ui: &egui::Ui, chat: &mut ChatView, messages: &[MessageView], slots: &[RowSlot]) {
-    if !touch::is_touch_device() || chat.is_selecting() {
+    if !touch::is_touch_device(ui.ctx()) || chat.is_selecting() {
         chat.swipe = None;
         return;
     }
     let (pressed, released, position) = ui.input(|input| {
-        (input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.latest_pos())
+        (input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.interact_pos())
     });
     let Some(position) = position else { return };
     if pressed && ui.clip_rect().contains(position) {
@@ -1925,6 +1927,7 @@ mod tests {
                 opened_urls,
             } = self;
             let mut output = ctx.run_ui(input, |ui| {
+                crate::touch::observe_input(ui.ctx());
                 let mut commands = Vec::new();
                 show(ui, state, chat, CONTACT, draft, &mut commands, false);
                 sent.extend(commands);
@@ -1969,6 +1972,29 @@ mod tests {
         }
     }
 
+    /// One finger event as egui-winit emits it: the touch plus the emulated pointer events.
+    fn finger(at: egui::Pos2, phase: egui::TouchPhase) -> Vec<egui::Event> {
+        let touch = egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos: at,
+            force: None,
+        };
+        let pointer = match phase {
+            egui::TouchPhase::Start => vec![
+                egui::Event::PointerMoved(at),
+                button(at, true, egui::Modifiers::NONE),
+            ],
+            egui::TouchPhase::Move => vec![egui::Event::PointerMoved(at)],
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => vec![
+                button(at, false, egui::Modifiers::NONE),
+                egui::Event::PointerGone,
+            ],
+        };
+        std::iter::once(touch).chain(pointer).collect()
+    }
+
     fn warmed_up() -> Harness {
         let mut harness = Harness::new();
         for _ in 0..3 {
@@ -1984,6 +2010,63 @@ mod tests {
         harness.press(start, egui::Modifiers::NONE);
         harness.release(end, egui::Modifiers::NONE);
         assert_eq!(harness.selected(), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn finger_drag_over_messages_scrolls_without_selecting() {
+        let mut harness = warmed_up();
+        let (start, end) = (harness.center(1), harness.center(3));
+        harness.frame(finger(start, egui::TouchPhase::Start), egui::Modifiers::NONE);
+        for step in 1..=4 {
+            let at = start.lerp(end, step as f32 / 4.0);
+            harness.frame(finger(at, egui::TouchPhase::Move), egui::Modifiers::NONE);
+        }
+        harness.frame(finger(end, egui::TouchPhase::End), egui::Modifiers::NONE);
+        assert!(harness.selected().is_empty());
+        assert!(harness.chat.press.is_none());
+    }
+
+    #[test]
+    fn mouse_after_touch_drag_selects_again() {
+        let mut harness = warmed_up();
+        let at = harness.center(1);
+        harness.frame(finger(at, egui::TouchPhase::Start), egui::Modifiers::NONE);
+        harness.frame(finger(at, egui::TouchPhase::End), egui::Modifiers::NONE);
+        let (start, end) = (harness.center(1), harness.center(3));
+        harness.press(start, egui::Modifiers::NONE);
+        harness.release(end, egui::Modifiers::NONE);
+        assert_eq!(harness.selected(), vec![2, 3, 4]);
+    }
+
+    fn tap(harness: &mut Harness, at: egui::Pos2) {
+        harness.frame(finger(at, egui::TouchPhase::Start), egui::Modifiers::NONE);
+        harness.frame(finger(at, egui::TouchPhase::End), egui::Modifiers::NONE);
+    }
+
+    #[test]
+    fn finger_tap_toggles_while_selecting() {
+        let mut harness = warmed_up();
+        let first = harness.center(1);
+        harness.press(first, egui::Modifiers::COMMAND);
+        harness.release(first, egui::Modifiers::COMMAND);
+        assert_eq!(harness.selected(), vec![2]);
+        let other = harness.center(3);
+        tap(&mut harness, other);
+        assert_eq!(harness.selected(), vec![2, 4]);
+        tap(&mut harness, other);
+        tap(&mut harness, first);
+        assert!(harness.selected().is_empty());
+    }
+
+    #[test]
+    fn finger_swipe_left_replies() {
+        let mut harness = warmed_up();
+        let start = harness.center(2);
+        let end = start - egui::vec2(SWIPE_REPLY_DISTANCE + 10.0, 0.0);
+        harness.frame(finger(start, egui::TouchPhase::Start), egui::Modifiers::NONE);
+        harness.frame(finger(start.lerp(end, 0.5), egui::TouchPhase::Move), egui::Modifiers::NONE);
+        harness.frame(finger(end, egui::TouchPhase::End), egui::Modifiers::NONE);
+        assert!(harness.chat.replying.is_some() || harness.chat.reply_request.is_some());
     }
 
     #[test]
