@@ -34,7 +34,7 @@ pub fn show(
     let only_device = state.devices.len() <= 1;
     let (mut confirmed, mut cancelled) = (false, false);
     egui::Modal::new(egui::Id::unique("logout_confirm")).show(ui.ctx(), |ui| {
-        ui.set_width(DIALOG_WIDTH);
+        ui.set_width(theme::modal_width(ui.ctx(), DIALOG_WIDTH));
         ui.heading("Log out of this device?");
         ui.add_space(8.0);
         ui.label("brumm deletes your chats, contacts and keys from this device.");
@@ -74,8 +74,8 @@ pub fn show(
 
 fn progress(ui: &egui::Ui) {
     egui::Modal::new(egui::Id::unique("logout_progress")).show(ui.ctx(), |ui| {
-        ui.set_width(DIALOG_WIDTH);
-        ui.horizontal(|ui| {
+        ui.set_width(theme::modal_width(ui.ctx(), DIALOG_WIDTH));
+        ui.horizontal_wrapped(|ui| {
             ui.spinner();
             ui.label("Logging out… telling your other devices, then erasing this one.");
         });

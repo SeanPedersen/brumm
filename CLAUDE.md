@@ -92,7 +92,12 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   Touch selection: a long tap opens the context menu (Select item), never selects by itself. Moving the finger (> `TOUCH_MOVE_SLOP`) is
   scrolling and drops the press, drag-selection is off on touch. Once selection mode is on, a tap toggles.
   Web paste/keyboard on iOS (`touch.rs`, `web_clipboard.rs`): Safari honours focus and clipboard reads only inside the touch event, eframe reacts a frame later. A touchend handler over the composer focuses the hidden text input (tap) or reads `navigator.clipboard.readText()` (long press ≥ 500 ms). The hidden input keeps its default autocorrect/spellcheck: turning them off also removes the keyboard's "Paste" chip. `vendor/eframe` (patched like egui-winit, "brumm patch" in `web/text_agent.rs`) makes the hidden input mirror the ≤ 256 chars before the composer's cursor (`web_ime.rs` → `set_context_before_cursor`, synced every frame, skipped while an IME composition runs), so autocorrect/suggestions have real context and corrections become delete + insert at the cursor.
-  Not yet phone-adapted: dialogs/devices/onboarding screens, touch-sized hit targets.
+  **Phone-sized screens and dialogs** (`theme.rs`: `is_narrow` = same breakpoint, `fitted_width`, `modal_width` for
+  `egui::Modal` content, `TOUCH_BUTTON_HEIGHT`): onboarding shrinks its form to the screen (equal-width mode tabs,
+  full-width 44 px primary button, QR ≤ form width); Devices / Add contact / Sound use `theme::dialog` + a ScrollArea;
+  Sound stacks label above slider when narrow and writes the switch explanations out on touch (no hover); log-out,
+  delete and seed-phrase modals cap their width (seed words in 2 columns). Tests `every_mode_fits_a_phone`,
+  `sound … fits_a_phone` render at 360 × 740. Not yet: touch-sized hit targets elsewhere, phone-sized call UI.
 - **Quit right after sending:** the Nostr post normally starts only after the direct attempt failed (5-10 s), so a quit
   in that window used to leave the message in the outbox until the next launch. On shutdown `node/drain.rs` posts every
   unmailboxed outbox entry to the relays at once (cap `SHUTDOWN_DRAIN_MAX`, 10 s), and `main` waits for it in `bridge::wait_for_drain` after

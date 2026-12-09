@@ -124,14 +124,33 @@ pub fn danger_button(label: impl Into<String>) -> egui::Button<'static> {
 
 /// Gap between a dialog and the screen edges on a narrow screen.
 const DIALOG_SCREEN_MARGIN: f32 = 8.0;
+/// Height of a full-width primary button, comfortable for a finger.
+pub const TOUCH_BUTTON_HEIGHT: f32 = 44.0;
+
+/// The screen is phone-sized (same breakpoint as the single-pane chat layout).
+pub fn is_narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < crate::ui::narrow::NARROW_BREAKPOINT
+}
+
+/// `width`, or less so a dialog of it keeps a margin to the screen edges.
+pub fn fitted_width(ctx: &egui::Context, width: f32) -> f32 {
+    width
+        .min(ctx.content_rect().width() - DIALOG_SCREEN_MARGIN * 2.0)
+        .max(1.0)
+}
+
+/// Content width for an `egui::Modal` (its popup frame adds the menu margin on both sides).
+pub fn modal_width(ctx: &egui::Context, width: f32) -> f32 {
+    let style = ctx.global_style();
+    let frame = style.spacing.menu_margin.sum().x + style.visuals.window_stroke.width * 2.0;
+    (fitted_width(ctx, width + frame) - frame).max(1.0)
+}
 
 /// A dialog window that fits the screen: `width` on desktop, the screen width (minus a margin)
 /// on a phone, anchored at the top so the on-screen keyboard does not cover it.
 pub fn dialog(title: &str, ctx: &egui::Context, width: f32) -> egui::Window<'static> {
     let screen = ctx.content_rect();
-    let fitted = width
-        .min(screen.width() - DIALOG_SCREEN_MARGIN * 2.0)
-        .max(1.0);
+    let fitted = fitted_width(ctx, width);
     let window = egui::Window::new(title.to_owned())
         .collapsible(false)
         .resizable(false)

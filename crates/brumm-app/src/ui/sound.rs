@@ -59,6 +59,15 @@ mod native {
     const METER_YELLOW: Color32 = Color32::from_rgb(0xE0, 0xB8, 0x3A);
     const PERCENT: f32 = 100.0;
     const SECTION_GAP: f32 = 10.0;
+    const NOISE_SUPPRESSION_HINT: &str =
+        "Removes steady background noise: fans, hiss, hum, traffic";
+    const AUTO_GAIN_HINT: &str = "Keeps your voice at an even level, whether you whisper or shout";
+    const GATE_HINT: &str = "Mutes the microphone while you are not speaking. Raise the threshold \
+                             until the bar stays below the line when you are silent";
+    /// Slider share of the dialog width when label and slider share a row.
+    const SLIDER_SHARE: f32 = 0.55;
+    /// Room right of a slider for its value box ("-12.0 dB").
+    const SLIDER_VALUE_ROOM: f32 = 96.0;
 
     pub struct SoundUi {
         controls: Controls,
@@ -130,9 +139,14 @@ mod native {
                 return;
             }
             let mut open = true;
+            let layout = Layout::of(ctx);
             theme::dialog("Sound", ctx, DIALOG_WIDTH)
                 .open(&mut open)
-                .show(ctx, |ui| self.contents(ui, call_running));
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.contents(ui, layout, call_running);
+                    });
+                });
             if self.draft != self.controls.settings() {
                 self.controls.set(self.draft.clone());
                 self.dirty = true;
@@ -180,15 +194,19 @@ mod native {
             }
         }
 
-        fn contents(&mut self, ui: &mut egui::Ui, call_running: bool) {
-            ui.spacing_mut().slider_width = DIALOG_WIDTH * 0.55;
+        fn contents(&mut self, ui: &mut egui::Ui, layout: Layout, call_running: bool) {
+            ui.spacing_mut().slider_width = if layout.stacked {
+                (ui.available_width() - SLIDER_VALUE_ROOM).max(1.0)
+            } else {
+                DIALOG_WIDTH * SLIDER_SHARE
+            };
             ui.strong("Microphone");
             let listed = match &self.devices {
                 Devices::Listed(list) => Some(&list.inputs),
                 _ => None,
             };
             device_picker(ui, "microphone", listed, &mut self.draft.input_device);
-            ui.horizontal(|ui| {
+            layout.row(ui, |ui| {
                 ui.label("Input volume");
                 ui.add(
                     egui::Slider::new(&mut self.draft.input_gain_db, INPUT_GAIN_RANGE_DB)
@@ -210,16 +228,12 @@ mod native {
                 );
             }
             ui.add_space(SECTION_GAP / 2.0);
-            ui.checkbox(&mut self.draft.noise_suppression, "Noise suppression")
-                .on_hover_text("Removes steady background noise: fans, hiss, hum, traffic");
-            ui.checkbox(&mut self.draft.auto_gain, "Automatic gain")
-                .on_hover_text("Keeps your voice at an even level, whether you whisper or shout");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.draft.gate, "Noise gate")
-                    .on_hover_text(
-                        "Mutes the microphone while you are not speaking. Raise the threshold \
-                     until the bar stays below the line when you are silent",
-                    );
+            let suppression = ui.checkbox(&mut self.draft.noise_suppression, "Noise suppression");
+            layout.explained(ui, suppression, NOISE_SUPPRESSION_HINT);
+            let auto_gain = ui.checkbox(&mut self.draft.auto_gain, "Automatic gain");
+            layout.explained(ui, auto_gain, AUTO_GAIN_HINT);
+            let gate = layout.row(ui, |ui| {
+                let gate = ui.checkbox(&mut self.draft.gate, "Noise gate");
                 if self.draft.gate {
                     ui.add(
                         egui::Slider::new(
@@ -230,9 +244,11 @@ mod native {
                         .step_by(1.0),
                     );
                 }
+                gate
             });
+            layout.explained(ui, gate, GATE_HINT);
             ui.add_space(SECTION_GAP / 2.0);
-            self.test_row(ui, call_running);
+            self.test_row(ui, layout, call_running);
 
             ui.add_space(SECTION_GAP);
             ui.separator();
@@ -242,7 +258,7 @@ mod native {
                 _ => None,
             };
             device_picker(ui, "speaker", listed, &mut self.draft.output_device);
-            ui.horizontal(|ui| {
+            layout.row(ui, |ui| {
                 ui.label("Output volume");
                 let mut percent = self.draft.output_volume * PERCENT;
                 let range =
@@ -268,13 +284,13 @@ mod native {
             );
         }
 
-        fn test_row(&mut self, ui: &mut egui::Ui, call_running: bool) {
+        fn test_row(&mut self, ui: &mut egui::Ui, layout: Layout, call_running: bool) {
             let phase = self.test.as_ref().map(MicTest::phase);
             let running = matches!(
                 phase,
                 Some(TestPhase::Recording { .. } | TestPhase::Playing { .. })
             );
-            ui.horizontal(|ui| {
+            layout.row(ui, |ui| {
                 let label = if running { "Stop" } else { "Test microphone" };
                 let button = ui
                     .add_enabled(!call_running, egui::Button::new(label))
@@ -298,6 +314,41 @@ mod native {
                     Some(TestPhase::Done) | None => {}
                 }
             });
+        }
+    }
+
+    /// How the dialog arranges its rows: side by side on a desktop, stacked on a phone, and
+    /// with the switch explanations written out on touch screens (they have no hover).
+    #[derive(Clone, Copy)]
+    struct Layout {
+        stacked: bool,
+        touch: bool,
+    }
+
+    impl Layout {
+        fn of(ctx: &egui::Context) -> Self {
+            Self {
+                stacked: theme::is_narrow(ctx),
+                touch: crate::touch::is_touch_device(ctx),
+            }
+        }
+
+        /// A label and its control: one line, or the control below the label.
+        fn row<R>(self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+            if self.stacked {
+                ui.vertical(add).inner
+            } else {
+                ui.horizontal(add).inner
+            }
+        }
+
+        /// The explanation as a tooltip, or as a muted line below the control on touch.
+        fn explained(self, ui: &mut egui::Ui, response: egui::Response, text: &str) {
+            if !self.touch {
+                response.on_hover_text(text);
+                return;
+            }
+            ui.label(egui::RichText::new(text).small().color(theme::MUTED_TEXT));
         }
     }
 
@@ -446,6 +497,42 @@ mod native {
                     egui::pos2(x, rect.bottom() + 3.0),
                 ],
                 Stroke::new(2.0, theme::TEXT),
+            );
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PHONE: egui::Vec2 = egui::vec2(360.0, 740.0);
+
+        /// The dialog as a call shows it (no microphone of its own), gate slider visible.
+        #[test]
+        fn fits_a_phone() {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut sound = SoundUi::new(Controls::in_memory(SoundSettings::default()));
+            sound.draft.gate = true;
+            let mut window = None;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, PHONE)),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let layout = Layout::of(ui.ctx());
+                    window = theme::dialog("Sound", ui.ctx(), DIALOG_WIDTH)
+                        .show(ui.ctx(), |ui| sound.contents(ui, layout, true))
+                        .map(|shown| shown.response.rect);
+                });
+                output.textures_delta.clear();
+            }
+            let window = window.expect("window shown");
+            assert!(
+                window.left() >= 0.0 && window.right() <= PHONE.x,
+                "{window:?} off a {} px screen",
+                PHONE.x
             );
         }
     }

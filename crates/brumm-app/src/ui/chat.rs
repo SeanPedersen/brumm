@@ -45,6 +45,8 @@ const LIST_PADDING_TOP: f32 = 10.0;
 const LIST_PADDING_BOTTOM: f32 = 10.0;
 /// A measured height replaces the estimate only when it actually differs.
 const HEIGHT_EPSILON: f32 = 1.0;
+/// The "Delete message?" confirmation on a wide screen.
+const DELETE_DIALOG_WIDTH: f32 = 320.0;
 /// A later mouse-wheel notch within this window scrolls further than the one before it.
 const WHEEL_BURST_S: f64 = 0.25;
 /// Successive notches in one burst, as a multiple of the first notch.
@@ -959,7 +961,7 @@ fn delete_dialog(
     let (mut confirmed, mut cancelled) = (false, false);
     let count = dialog.ids.len();
     egui::Modal::new(egui::Id::unique("delete_messages")).show(ui.ctx(), |ui| {
-        ui.set_width(320.0);
+        ui.set_width(theme::modal_width(ui.ctx(), DELETE_DIALOG_WIDTH));
         let title = if count == 1 {
             "Delete message?".to_owned()
         } else {

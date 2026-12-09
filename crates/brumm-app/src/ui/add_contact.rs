@@ -27,15 +27,14 @@ pub fn show(
         return;
     }
     let mut open = view.open;
-    egui::Window::new("Add contact")
+    theme::dialog("Add contact", ui.ctx(), WINDOW_WIDTH)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(WINDOW_WIDTH)
         .show(ui.ctx(), |ui| {
-            share_section(ui, state, view, commands);
-            ui.separator();
-            paste_section(ui, state, view, commands);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                share_section(ui, state, view, commands);
+                ui.separator();
+                paste_section(ui, state, view, commands);
+            });
         });
     view.open = open;
 }
@@ -58,10 +57,11 @@ fn share_section(
         }
         return;
     };
+    let qr_size = QR_SIZE.min(ui.available_width());
     ui.vertical_centered(|ui| {
         if let Some(texture) = view.qr.texture(ui.ctx(), link) {
             ui.add(
-                egui::Image::from_texture(texture).fit_to_exact_size(egui::vec2(QR_SIZE, QR_SIZE)),
+                egui::Image::from_texture(texture).fit_to_exact_size(egui::vec2(qr_size, qr_size)),
             );
         }
     });

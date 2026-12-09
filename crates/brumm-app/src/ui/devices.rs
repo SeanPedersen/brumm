@@ -1,7 +1,7 @@
 //! "Devices" window: this identity's linked devices, removing one, and linking a new device
 //! by pasting the link it shows.
 
-use brumm_core::api::{Command, DeviceId};
+use brumm_core::api::{Command, DeviceId, DeviceView};
 
 use crate::{state::AppState, ui::theme};
 
@@ -24,15 +24,14 @@ pub fn show(
         return;
     }
     let mut open = view.open;
-    egui::Window::new("Your devices")
+    theme::dialog("Your devices", ui.ctx(), WINDOW_WIDTH)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(WINDOW_WIDTH)
         .show(ui.ctx(), |ui| {
-            device_list(ui, state, view, commands);
-            ui.separator();
-            link_section(ui, view, commands);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                device_list(ui, state, view, commands);
+                ui.separator();
+                link_section(ui, view, commands);
+            });
         });
     view.open = open;
 }
@@ -44,41 +43,61 @@ fn device_list(
     commands: &mut Vec<Command>,
 ) {
     for device in &state.devices {
+        // Buttons first (from the right), so on a phone the name is what gets shortened.
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&device.label).strong());
-            ui.label(
-                egui::RichText::new(short_id(&device.device_id))
-                    .monospace()
-                    .small()
-                    .color(theme::MUTED_TEXT),
-            );
-            if device.this_device {
-                ui.label(
-                    egui::RichText::new("this device")
-                        .small()
-                        .color(theme::ACCENT),
-                );
-                return;
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if view.confirm_remove == Some(device.device_id) {
-                    if ui
-                        .button(egui::RichText::new("Yes, remove").color(theme::DANGER))
-                        .clicked()
-                    {
-                        commands.push(Command::RemoveDevice {
-                            device_id: device.device_id,
-                        });
-                        view.confirm_remove = None;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        view.confirm_remove = None;
-                    }
-                } else if ui.button("Remove").clicked() {
-                    view.confirm_remove = Some(device.device_id);
-                }
+                device_actions(ui, device, view, commands);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    device_name(ui, device);
+                });
             });
         });
+    }
+}
+
+fn device_actions(
+    ui: &mut egui::Ui,
+    device: &DeviceView,
+    view: &mut DevicesView,
+    commands: &mut Vec<Command>,
+) {
+    if device.this_device {
+        return;
+    }
+    if view.confirm_remove != Some(device.device_id) {
+        if ui.button("Remove").clicked() {
+            view.confirm_remove = Some(device.device_id);
+        }
+        return;
+    }
+    if ui
+        .button(egui::RichText::new("Yes, remove").color(theme::DANGER))
+        .clicked()
+    {
+        commands.push(Command::RemoveDevice {
+            device_id: device.device_id,
+        });
+        view.confirm_remove = None;
+    }
+    if ui.button("Cancel").clicked() {
+        view.confirm_remove = None;
+    }
+}
+
+fn device_name(ui: &mut egui::Ui, device: &DeviceView) {
+    ui.add(egui::Label::new(egui::RichText::new(&device.label).strong()).truncate());
+    ui.label(
+        egui::RichText::new(short_id(&device.device_id))
+            .monospace()
+            .small()
+            .color(theme::MUTED_TEXT),
+    );
+    if device.this_device {
+        ui.label(
+            egui::RichText::new("this device")
+                .small()
+                .color(theme::ACCENT),
+        );
     }
 }
 
