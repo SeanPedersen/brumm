@@ -186,6 +186,16 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   Defaults: suppression + AGC on, gate off. Callbacks never allocate or block: `EncodedFrame` capture queue, `JitterBuffer::pop_into`
   + `try_lock`. Diagnose noise with `cargo run -p brumm-audio --example loopback -- 6 --mute --dump DIR [--raw|--no-ns|--gate DB]`
   (raw/processed/decoded WAVs + levels, floor, clipping, concealments); a raw floor above −40 dBFS means the system mic boost is too high.
+- **Voice messages done (native)** (SPEC.md §6.7): a `Body::File` named `voice-….ogg` holding a standard Ogg Opus file
+  (no wire change; browsers show a file card). Pure part `brumm_core::voice` (`ogg.rs` page writer/reader + CRC, `probe` =
+  duration + waveform from the OpusTags comment, `read_packets`, `MAX_VOICE_BYTES` keeps it in one mailbox payload).
+  `brumm-audio::voice`: `VoiceRecorder` (mic chain → Opus 24 kbit/s in the callback → rtrb ring → thread builds the file),
+  `VoicePlayer` (decodes per packet in the speaker callback, seek with pre-roll, speed via `dsp/stretch.rs` WSOLA, pitch kept).
+  App: `ui/voice/` — `mod.rs` `VoiceUi` (owned by `BrummApp`, `tick` each frame before the screens: hold gesture, finished
+  recordings → `SendFile`, auto-play of the next voice message, stop when another chat opens; probe cache), `record.rs` (mic
+  button in place of send when the draft is empty, recording strip), `bubble.rs` (play/pause, waveform seek, duration, speed
+  chip → `bubble::Action::Voice`). Voice bytes come via `LoadAttachment` and skip the image preview thread
+  (`state.rs is_voice_message`). Manual check: `cargo run -p brumm-audio --example voice_message -- 4 --speed 1.5`.
 - **Emoji:** the system color emoji font (Noto Color Emoji, via `fc-match emoji` if it is not
   in a well-known path) is installed after the text fonts and before discovered fallbacks.
   Sans fonts that also contain emoji outlines (DejaVu Sans, Noto Sans Symbols 2) would otherwise
@@ -239,6 +249,7 @@ crates/brumm-core/        no UI; everything async/network/storage
   src/node/drain.rs       shutdown: post the whole outbox to the Nostr relays, capped wait
   src/node/calls/         voice calls: signalling, timers, media connection (mod), datagram loop (media)
   src/call/               pure call parts: session (state machine), frame, jitter, audio (CallAudio boundary)
+  src/voice/              voice messages (pure): Ogg Opus file format, probe (duration, waveform), packets
   src/node/reconcile.rs   own-device consistency rounds: when to run, apply digest / have / missing messages
   src/node/groups/        group glue: mod (runtime, tick), ops, keys (epochs, rekeys, grants), messages, pending (op
                           logs by pointer: member fetch + Nostr chunks),
@@ -287,8 +298,9 @@ crates/brumm-cli/         binary `brumm-cli` (lib + bin); protocol in protocol.m
                           concurrency (retry storms, racing starts, idle close races, kill -9, slow subscriber; DB integrity)
 python/                   `brumm` Python package (uv, stdlib only): client.py, aio.py, logging.py, tests/ (pytest vs real daemon)
 crates/brumm-audio/       native call audio (SPEC.md §16): device (cpal paths), call, codec (Opus + Framer), mix (sinc resampler),
-                          chain + dsp/ (highpass, denoise, gate, agc, limiter, floor), controls (live settings + meter),
-                          settings (file), mic_test, tones; examples/loopback.rs (WAV dumps)
+                          chain + dsp/ (highpass, denoise, gate, agc, limiter, floor, stretch), controls (live settings + meter),
+                          settings (file), mic_test, tones, voice/ (record, play); examples/loopback.rs (WAV dumps),
+                          examples/voice_message.rs (record → file → play)
 crates/brumm-worker/      browser only: runs brumm-core in a Web Worker (OPFS storage, message pump)
 crates/brumm-app/         eframe binary `brumm` (desktop + browser); index.html + Trunk.toml for the web
   src/main.rs             picks native.rs (window, --profile, window size) or web.rs (canvas, ?profile=)
@@ -315,7 +327,7 @@ crates/brumm-app/         eframe binary `brumm` (desktop + browser); index.html 
                           composer.rs (growing one-line pill, emoji, attach), emoji.rs (picker, insert at
                           cursor), emoji_font.rs (system color emoji ahead of monochrome symbol fonts),
                           files.rs (rfd dialogs on threads, avatar shrink to JPEG, chat image
-                          previews, size limits)
+                          previews, size limits), voice/ (voice messages: VoiceUi, record strip, bubble)
 ```
 
 ## Conventions

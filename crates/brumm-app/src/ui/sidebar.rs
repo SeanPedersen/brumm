@@ -647,7 +647,18 @@ fn preview_text(last: Option<&MessageView>) -> String {
     let Some(message) = last else {
         return String::new();
     };
-    let first_line = message.text.lines().next().unwrap_or_default();
+    let snippet;
+    let first_line = match &message.attachment {
+        Some(file) => {
+            snippet = brumm_core::wire::Body::File {
+                name: file.name.clone(),
+                data: Vec::new(),
+            }
+            .snippet();
+            snippet.as_str()
+        }
+        None => message.text.lines().next().unwrap_or_default(),
+    };
     if message.system {
         return first_line.to_owned();
     }

@@ -381,6 +381,7 @@ impl Body {
     /// What a quote shows of this message: its first line, or the file name, cut short.
     pub fn snippet(&self) -> String {
         let (line, prefix) = match self {
+            Body::File { name, .. } if crate::voice::is_voice_name(name) => (crate::voice::SNIPPET, ""),
             Body::File { name, .. } => (name.as_str(), FILE_SNIPPET_PREFIX),
             Body::Call(_) => (CALL_SNIPPET, ""),
             other => (

@@ -1,6 +1,6 @@
 //! The microphone's processing stages, pure and at 48 kHz mono: [`highpass`] (rumble, DC),
 //! [`denoise`] (RNNoise via nnnoiseless, also the speech probability), [`gate`], [`agc`]
-//! (automatic gain), [`limiter`] (never clips), and [`floor`] (noise floor of the raw
+//! (automatic gain), [`limiter`] (never clips), [`floor`] (noise floor of the raw
 //! microphone, to spot a system gain set far too high). [`crate::chain`] puts them in order.
 //! Every stage works in place on blocks and allocates only when it is created.
 
@@ -10,6 +10,7 @@ pub mod floor;
 pub mod gate;
 pub mod highpass;
 pub mod limiter;
+pub mod stretch;
 
 use crate::SAMPLE_RATE;
 

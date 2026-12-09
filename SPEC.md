@@ -266,6 +266,27 @@ Telegram UX: any message (own or others', files too) can be answered with a text
   with the quoted first line shows above the composer (✕ / Esc cancels; opening a chat or an edit drops it); the sent
   bubble shows an accent-barred quote block above its text; clicking a `Live` quote scrolls to the original and tints it.
 
+### 6.7 Voice messages [Voice ✅ native]
+Telegram UX, no wire change: a voice message is a `Body::File` named `voice-<local time>.ogg` whose bytes are a standard
+Ogg Opus file (RFC 7845): 48 kHz mono, 20 ms packets at 24 kbit/s, no FEC. So it travels like any file (chats, groups,
+mailbox parts, history sync, reconcile), older or browser clients show a playable `.ogg` card, and Save As gives a file
+any player opens. `brumm_core::voice` (pure): name check, Ogg page writer/reader with CRC, `probe` (duration from the last
+granule position, waveform from the OpusTags comment `BRUMM_WAVEFORM=<100 hex bytes>`, loudest bar = 255) and
+`read_packets`. Snippet (quotes, chat list): `🎤 Voice message`.
+- **Size**: recording stops taking frames at `MAX_VOICE_BYTES` (`MAX_MAILBOX_BYTES` − 32 KiB, about 8 minutes), so it
+  still reaches an offline contact.
+- **Recording** (`brumm-audio::voice::VoiceRecorder`): the call's mic chain (noise suppression, AGC, limiter) → Opus in
+  the callback → lock-free ring → recorder thread; finishing builds the file on that thread. Refused during a call.
+- **Playback** (`VoicePlayer`): decodes one packet at a time in the speaker callback (no decoded copy in memory), seeks
+  with an 80 ms decoder pre-roll, and plays 1.5× / 2× through a WSOLA time stretch (`dsp/stretch.rs`) that keeps the
+  pitch.
+- **UI** (desktop): with an empty composer the send button is a mic. Hold to record, release to send; slide left or Esc
+  cancels; a press under 0.4 s only shows "Hold to record, release to send"; recordings under 0.5 s are dropped. The
+  strip shows a blinking red dot, `m:ss,t`, and a slide-to-cancel label; the button pulses with the level. Bubble: play /
+  pause, waveform (played part highlighted, click seeks), duration or position, speed chip (1× → 1.5× → 2×) while it is
+  the current message. When one ends, the next message plays if it is a voice message. Opening another chat stops
+  playback. Not yet: browser recording/playback, lock-to-record hands-free, a listened marker.
+
 ---
 
 ## 7. Encryption [M2]

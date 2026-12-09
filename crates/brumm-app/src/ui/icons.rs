@@ -175,6 +175,28 @@ pub fn mic(painter: &Painter, rect: Rect, color: Color32) {
     canvas.polyline(&[Pos2::new(8.5, 20.5), Pos2::new(15.5, 20.5)]);
 }
 
+/// Play: a filled triangle, nudged right so it looks centered in a round button.
+pub fn play(painter: &Painter, rect: Rect, color: Color32) {
+    let canvas = Canvas::new(painter, rect, color);
+    let points = [Pos2::new(8.5, 5.5), Pos2::new(19.0, 12.0), Pos2::new(8.5, 18.5)]
+        .map(|point| canvas.map(point))
+        .to_vec();
+    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// Pause: two filled bars.
+pub fn pause(painter: &Painter, rect: Rect, color: Color32) {
+    let canvas = Canvas::new(painter, rect, color);
+    let radius = canvas.scale();
+    for (left, right) in [(7.0, 10.5), (13.5, 17.0)] {
+        let bar = Rect::from_min_max(
+            canvas.map(Pos2::new(left, 6.0)),
+            canvas.map(Pos2::new(right, 18.0)),
+        );
+        painter.rect_filled(bar, radius, color);
+    }
+}
+
 /// Microphone struck through (muted).
 pub fn mic_off(painter: &Painter, rect: Rect, color: Color32) {
     mic(painter, rect, color);

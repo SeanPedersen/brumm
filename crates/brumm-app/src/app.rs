@@ -22,6 +22,8 @@ pub struct BrummApp {
     previews: PreviewLoader,
     /// Sound settings: outlive the view state (a log-out keeps them).
     sound: ui::sound::SoundUi,
+    /// Voice message recorder and player (shares the sound settings' devices).
+    voice: ui::voice::VoiceUi,
 }
 
 impl BrummApp {
@@ -44,6 +46,10 @@ impl BrummApp {
             window_size,
             previews: PreviewLoader::start(),
             #[cfg(not(target_family = "wasm"))]
+            voice: ui::voice::VoiceUi::new(sound.clone()),
+            #[cfg(target_family = "wasm")]
+            voice: ui::voice::VoiceUi,
+            #[cfg(not(target_family = "wasm"))]
             sound: ui::sound::SoundUi::new(sound),
             #[cfg(target_family = "wasm")]
             sound: ui::sound::SoundUi,
@@ -63,7 +69,10 @@ impl eframe::App for BrummApp {
         for event in self.core.drain() {
             match event {
                 brumm_core::api::Event::Error(_) => self.view.onboarding.allow_retry(),
-                brumm_core::api::Event::LoggedOut => self.view = ui::ViewState::default(),
+                brumm_core::api::Event::LoggedOut => {
+                    self.view = ui::ViewState::default();
+                    self.voice.reset();
+                }
                 _ => {}
             }
             self.state.apply(event, ctx);
@@ -116,7 +125,14 @@ impl eframe::App for BrummApp {
                     &mut self.sound,
                     &mut commands,
                 );
-                ui::main_screen::show(ui, &mut self.state, &mut self.view, &mut commands);
+                self.voice.tick(ui.ctx(), &self.state, &mut commands);
+                ui::main_screen::show(
+                    ui,
+                    &mut self.state,
+                    &mut self.view,
+                    &mut self.voice,
+                    &mut commands,
+                );
                 if std::mem::take(&mut self.view.sound_requested) {
                     self.sound.open();
                 }

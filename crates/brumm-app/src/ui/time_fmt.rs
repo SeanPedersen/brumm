@@ -16,6 +16,15 @@ pub fn clock(unix_ms: u64) -> String {
         .unwrap_or_default()
 }
 
+/// `2026-12-09_14-05-33`: the current local time for file names.
+#[cfg(not(target_family = "wasm"))]
+pub fn file_stamp_now() -> String {
+    Timestamp::now()
+        .to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d_%H-%M-%S")
+        .to_string()
+}
+
 /// Day identifier used to detect where a new day starts in a conversation.
 pub fn day_of(unix_ms: u64) -> Option<Date> {
     local_date(unix_ms).map(|(date, _)| date)

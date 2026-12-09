@@ -19,6 +19,7 @@ pub mod node;
 mod reconcile;
 mod store;
 mod transport;
+pub mod voice;
 pub mod wire;
 
 #[cfg(target_family = "wasm")]

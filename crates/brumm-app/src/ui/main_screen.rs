@@ -8,6 +8,7 @@ use crate::{
     ui::{
         ViewState, add_contact, chat, composer, devices, files, group_info, logout, narrow::Mode,
         new_group, seed_phrase, sidebar, theme,
+        voice::VoiceUi,
     },
 };
 
@@ -15,6 +16,7 @@ pub fn show(
     ui: &mut egui::Ui,
     state: &mut AppState,
     view: &mut ViewState,
+    voice: &mut VoiceUi,
     commands: &mut Vec<Command>,
 ) {
     handle_file_events(ui, state, view, commands);
@@ -29,7 +31,7 @@ pub fn show(
         sidebar::show(ui, state, view, commands, mode == Mode::List);
     }
     if mode != Mode::List {
-        chat_pane(ui, state, view, commands, mode == Mode::Chat);
+        chat_pane(ui, state, view, voice, commands, mode == Mode::Chat);
     }
     add_contact::show(ui, state, &mut view.add_contact, commands);
     devices::show(ui, state, &mut view.devices, commands);
@@ -57,6 +59,7 @@ fn chat_pane(
     ui: &mut egui::Ui,
     state: &mut AppState,
     view: &mut ViewState,
+    voice: &mut VoiceUi,
     commands: &mut Vec<Command>,
     narrow: bool,
 ) {
@@ -81,6 +84,7 @@ fn chat_pane(
                     &mut view.chat,
                     conversation,
                     draft,
+                    voice,
                     commands,
                     narrow,
                 );
@@ -360,6 +364,7 @@ mod tests {
             },
         );
         let mut view = ViewState::default();
+        let mut voice = VoiceUi::for_tests();
         view.chat.select_for_test([1; 16]);
         for _ in 0..3 {
             let screen_rect = Some(egui::Rect::from_min_size(
@@ -373,7 +378,7 @@ mod tests {
                 },
                 |ui| {
                     let mut commands = Vec::new();
-                    show(ui, &mut state, &mut view, &mut commands);
+                    show(ui, &mut state, &mut view, &mut voice, &mut commands);
                 },
             );
             output.textures_delta.clear();

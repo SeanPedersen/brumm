@@ -1,4 +1,5 @@
-//! One chat bubble: measuring and hand-painting text, image previews and file cards, with the
+//! One chat bubble: measuring and hand-painting text, image previews, file cards and voice
+//! messages (`voice/bubble.rs`), with the
 //! time + delivery marker sharing the last line, plus the selection chrome (highlight, check mark)
 //! and the per-message interaction (context menu, click-to-select). Web and mail links open with
 //! the system handler. A note longer than a few kilobytes keeps an estimated height and shapes
@@ -16,7 +17,12 @@ use egui::{Align2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Sense, Str
 use crate::{
     state::LoadedAttachment,
     touch,
-    ui::{emoji, files, icons, links::TextLink, markdown, theme, time_fmt},
+    ui::{
+        emoji, files, icons,
+        links::TextLink,
+        markdown, theme, time_fmt,
+        voice::{self, VoiceAction, VoiceView},
+    },
 };
 
 const REACTION_EMOJI_SIZE: f32 = 22.0;
@@ -92,6 +98,8 @@ pub enum Action {
     /// Edit the text in the composer (own text messages only).
     Edit,
     Delete,
+    /// Play, pause, seek or change the speed of a voice message.
+    Voice(VoiceAction),
 }
 
 /// Result of laying out one bubble.
@@ -113,6 +121,8 @@ pub struct Inputs<'a> {
     pub selected: bool,
     /// Byte offset of each visual line when the body is windowed. Empty for an ordinary message.
     pub line_starts: &'a [u32],
+    /// Set for a voice message that can be played here; otherwise it shows as a file card.
+    pub voice: Option<VoiceView>,
 }
 
 enum Content<'a> {
@@ -130,6 +140,7 @@ enum Content<'a> {
         name: Arc<Galley>,
         size: Arc<Galley>,
     },
+    Voice(voice::bubble::Layout),
 }
 
 /// Bubble height used before a row has been measured, plus the visual-line index of a long note.
@@ -249,6 +260,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
             message,
             doc.as_deref(),
             inputs.attachment,
+            inputs.voice.clone(),
             max_inner_width,
         ))
     } else {
@@ -361,7 +373,22 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
     }
     let plain_click = ui.input(|input| !input.modifiers.command && !input.modifiers.shift);
     let link_clickable = painted.link.is_some() && plain_click && !inputs.selection_mode;
-    if response.double_clicked() && !link_clickable && !inputs.selection_mode {
+    let voice_at = |pos: Option<Pos2>| {
+        painted
+            .voice
+            .zip(pos)
+            .and_then(|(hit, pos)| hit.action_at(pos))
+            .filter(|_| plain_click && !inputs.selection_mode)
+    };
+    // A lifted finger has no hover position: a click uses where the press was.
+    let voice_action = voice_at(response.interact_pointer_pos().or(response.hover_pos()));
+    if response.clicked()
+        && let Some(action) = voice_action
+    {
+        actions.push(Action::Voice(action));
+    }
+    // A quick second press on a voice control is not a reaction.
+    if response.double_clicked() && !link_clickable && voice_action.is_none() && !inputs.selection_mode {
         actions.push(Action::React(QUICK_REACTIONS[0].to_owned()));
     }
     if response.clicked() && !response.double_clicked() {
@@ -379,7 +406,8 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
             }
         }
     }
-    if link_clickable || (response.hovered() && painted.card.is_some() && !inputs.selection_mode) {
+    let hovers_control = painted.card.is_some() || voice_action.is_some();
+    if link_clickable || (response.hovered() && hovers_control && !inputs.selection_mode) {
         ui.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if link_clickable && let Some(url) = &painted.link {
@@ -456,6 +484,7 @@ fn measure_content<'a>(
     message: &MessageView,
     doc: Option<&markdown::Doc>,
     loaded: Option<&'a LoadedAttachment>,
+    voice: Option<VoiceView>,
     max_inner_width: f32,
 ) -> Content<'a> {
     let Some(attachment) = message.attachment.as_ref() else {
@@ -467,6 +496,10 @@ fn measure_content<'a>(
         let galley = layout_body(ui, &message.text, &links, max_inner_width);
         return Content::Text { galley, links };
     };
+    if let Some(view) = voice {
+        let outgoing = message.direction == Direction::Outgoing;
+        return Content::Voice(voice::bubble::layout(ui, view, outgoing, max_inner_width));
+    }
     let is_previewable = files::is_image_name(&attachment.name)
         && loaded.is_none_or(|loaded| loaded.image_size.is_some());
     if is_previewable {
@@ -521,6 +554,10 @@ fn body_block(content: &Content) -> Block {
                 last_row_width: text_left + size.size().x,
             }
         }
+        Content::Voice(layout) => Block {
+            size: layout.size(),
+            last_row_width: layout.last_row_width(),
+        },
     }
 }
 
@@ -587,9 +624,11 @@ fn bubble_layout(
     }
 }
 
-/// What a painted bubble can be clicked: a file card, or the URL under the pointer.
+/// What a painted bubble can be clicked: a file card, a voice message's controls, or the URL
+/// under the pointer.
 struct PaintHit {
     card: Option<Rect>,
+    voice: Option<voice::bubble::Hit>,
     link: Option<String>,
     #[cfg(test)]
     link_rects: Vec<Rect>,
@@ -599,6 +638,7 @@ impl PaintHit {
     fn none() -> Self {
         Self {
             card: None,
+            voice: None,
             link: None,
             #[cfg(test)]
             link_rects: Vec::new(),
@@ -647,6 +687,7 @@ fn link_hit(ui: &egui::Ui, galley: &Galley, origin: Pos2, links: &[TextLink]) ->
         .map(|link| link.url.clone());
     PaintHit {
         card: None,
+        voice: None,
         link,
         #[cfg(test)]
         link_rects: link_screen_rects(galley, origin, links),
@@ -664,6 +705,7 @@ fn markdown_link_hit(ui: &egui::Ui, rendered: &markdown::Rendered, origin: Pos2)
     });
     PaintHit {
         card: None,
+        voice: None,
         link,
         #[cfg(test)]
         link_rects: rendered
@@ -874,6 +916,10 @@ fn paint_content(ui: &egui::Ui, bubble: Rect, content: Content, padding: Vec2) -
                 ..PaintHit::none()
             }
         }
+        Content::Voice(layout) => PaintHit {
+            voice: Some(layout.paint(ui, bubble.min + padding)),
+            ..PaintHit::none()
+        },
     }
 }
 
@@ -1410,6 +1456,7 @@ mod tests {
                     selection_mode: false,
                     selected: false,
                     line_starts: &[],
+                    voice: None,
                 };
                 height = show(ui, message, &inputs).row.height();
             },

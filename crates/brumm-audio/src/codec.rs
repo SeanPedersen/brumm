@@ -13,6 +13,8 @@ use crate::{FRAME_SAMPLES, SAMPLE_RATE};
 const BITRATE_BPS: i32 = 32_000;
 /// Loss the encoder plans its forward error correction for.
 const EXPECTED_LOSS_PERCENT: i32 = 10;
+/// Voice messages: clear speech at about 3 KB per second, so minutes fit a mailbox letter.
+const VOICE_MESSAGE_BITRATE_BPS: i32 = 24_000;
 
 /// Collects samples into whole frames.
 pub struct Framer {
@@ -67,6 +69,23 @@ impl FrameEncoder {
         })
     }
 
+    /// For a voice message: lower rate, and no forward error correction (a file loses nothing).
+    pub fn for_voice_message() -> Result<Self> {
+        let mut encoder = Encoder::new(SAMPLE_RATE, Channels::Mono, Application::Voip)
+            .context("create Opus encoder")?;
+        encoder.set_bitrate(Bitrate::Bits(VOICE_MESSAGE_BITRATE_BPS))?;
+        Ok(Self {
+            encoder,
+            packet: [0; MAX_FRAME_BYTES],
+        })
+    }
+
+    /// Samples the decoder outputs before the first real one (Ogg Opus pre-skip).
+    pub fn lookahead(&mut self) -> Result<u16> {
+        let samples = self.encoder.get_lookahead().context("read the encoder lookahead")?;
+        Ok(u16::try_from(samples).unwrap_or(0))
+    }
+
     /// Encodes one frame of [`FRAME_SAMPLES`].
     pub fn encode(&mut self, frame: &[f32]) -> Option<&[u8]> {
         match self.encoder.encode_float(frame, &mut self.packet) {
@@ -112,6 +131,13 @@ impl FrameDecoder {
         });
         self.frame[length.min(FRAME_SAMPLES)..].fill(0.0);
         &self.frame
+    }
+
+    /// Forgets the previous packets, before decoding from a new position.
+    pub fn reset(&mut self) {
+        if let Err(err) = self.decoder.reset_state() {
+            tracing::debug!(?err, "Opus decoder reset failed");
+        }
     }
 
     /// Decodes one complete packet.

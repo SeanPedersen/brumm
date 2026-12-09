@@ -33,6 +33,7 @@ mod sync_hint;
 pub mod editing;
 pub mod theme;
 pub mod time_fmt;
+pub mod voice;
 
 use std::collections::HashMap;
 

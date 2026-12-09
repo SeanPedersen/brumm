@@ -26,6 +26,7 @@ use crate::{
         editing,
         files::{self, FileDialogs},
         group_rows, sync_hint, theme, time_fmt,
+        voice::VoiceUi,
     },
 };
 
@@ -224,18 +225,21 @@ impl ChatView {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     state: &AppState,
     chat: &mut ChatView,
     conversation: ConversationId,
     draft: &mut String,
+    voice: &mut VoiceUi,
     commands: &mut Vec<Command>,
     show_back: bool,
 ) -> bool {
     let Some(view) = state.chat_title(&conversation) else {
         return false;
     };
+    voice.note_open_chat(conversation);
     let messages = state
         .conversations
         .get(&conversation)
@@ -318,6 +322,10 @@ pub fn show(
                 .rev()
                 .find(|message| bubble::is_editable(message))
                 .map(|message| (message.id, message.text.as_str()));
+            let call_active = state
+                .call
+                .as_ref()
+                .is_some_and(|call| !matches!(call.phase, brumm_core::api::CallPhase::Ended(_)));
             let composer = Composer {
                 conversation,
                 draft,
@@ -326,6 +334,8 @@ pub fn show(
                 editing: &mut chat.editing,
                 replying: &mut chat.replying,
                 last_own_text,
+                voice: Some(&mut *voice),
+                call_active,
             };
             let output = composer::show(ui, composer, commands);
             if output.had_focus && grab_focus {
@@ -410,6 +420,7 @@ pub fn show(
                             ui,
                             state,
                             chat,
+                            voice,
                             conversation,
                             messages,
                             start..end,
@@ -1382,10 +1393,12 @@ fn visible_span(rows: &[CachedRow], view_min: f32, view_max: f32) -> (usize, usi
     (start, end, prefix.max(0.0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_rows(
     ui: &mut egui::Ui,
     state: &AppState,
     chat: &mut ChatView,
+    voice: &mut VoiceUi,
     conversation: ConversationId,
     messages: &[MessageView],
     range: std::ops::Range<usize>,
@@ -1445,8 +1458,14 @@ fn paint_rows(
             conversation,
             message,
             attachment.is_some(),
+            voice.wants_bytes(conversation, message),
             files::preview_max_edge(ui.pixels_per_point()),
             commands,
+        );
+        let voice_view = voice.view(
+            conversation,
+            message,
+            attachment.map(|loaded| &loaded.bytes[..]),
         );
         let highlight = chat.search.highlighted() == Some(message.id);
         let band = highlight.then(|| ui.painter().add(egui::Shape::Noop));
@@ -1459,6 +1478,7 @@ fn paint_rows(
                 selection_mode: chat.is_selecting(),
                 selected: chat.selection.contains(&message.id),
                 line_starts: &chat.rows[index].line_starts,
+                voice: voice_view,
             };
             bubble::show(ui, message, &inputs)
         };
@@ -1485,6 +1505,11 @@ fn paint_rows(
         #[cfg(test)]
         chat.link_rects.extend(output.link_rects);
         for action in output.actions {
+            if let Action::Voice(action) = action {
+                let bytes = attachment.map(|loaded| loaded.bytes.clone());
+                voice.act(conversation, message, action, bytes, commands);
+                continue;
+            }
             apply_action(ui, chat, conversation, messages, message, action, commands);
         }
     }
@@ -1681,12 +1706,13 @@ fn autoscroll(ui: &mut egui::Ui, pointer_y: f32) {
     ui.ctx().request_repaint();
 }
 
-/// Image messages load their bytes once, when first shown.
+/// Image messages (and voice messages, for their waveform) load their bytes once, when first shown.
 fn request_preview(
     chat: &mut ChatView,
     conversation: ConversationId,
     message: &MessageView,
     loaded: bool,
+    voice_wants_bytes: bool,
     max_edge: u32,
     commands: &mut Vec<Command>,
 ) {
@@ -1694,7 +1720,7 @@ fn request_preview(
         .attachment
         .as_ref()
         .is_some_and(|attachment| files::is_image_name(&attachment.name));
-    if is_image
+    if (is_image || voice_wants_bytes)
         && !loaded
         && chat
             .requested_attachments
@@ -1758,6 +1784,8 @@ fn apply_action(
                 attachment.name.clone(),
             );
         }
+        // Handled by the voice player before this is called.
+        Action::Voice(_) => {}
         Action::Delete => {
             let ids = if chat.selection.contains(&message.id) {
                 chat.selection.clone()
@@ -1893,6 +1921,7 @@ mod tests {
         draft: String,
         sent: Vec<Command>,
         opened_urls: Vec<String>,
+        voice: VoiceUi,
     }
 
     impl Harness {
@@ -1906,6 +1935,7 @@ mod tests {
                 draft: String::new(),
                 sent: Vec::new(),
                 opened_urls: Vec::new(),
+                voice: VoiceUi::for_tests(),
             }
         }
 
@@ -1936,11 +1966,12 @@ mod tests {
                 draft,
                 sent,
                 opened_urls,
+                voice,
             } = self;
             let mut output = ctx.run_ui(input, |ui| {
                 crate::touch::observe_input(ui.ctx());
                 let mut commands = Vec::new();
-                show(ui, state, chat, CONTACT, draft, &mut commands, false);
+                show(ui, state, chat, CONTACT, draft, voice, &mut commands, false);
                 sent.extend(commands);
             });
             *opened_urls = output
@@ -2004,6 +2035,30 @@ mod tests {
             ],
         };
         std::iter::once(touch).chain(pointer).collect()
+    }
+
+    #[test]
+    fn a_voice_message_loads_its_bytes_once_for_the_waveform() {
+        let mut harness = Harness::new();
+        let messages = harness.state.conversations.get_mut(&CONTACT).expect("chat");
+        let voice = &mut messages[4];
+        voice.text.clear();
+        voice.attachment = Some(brumm_core::api::AttachmentView {
+            name: brumm_core::voice::file_name("2026-12-09_10-00-00"),
+            size: 1_000,
+        });
+        let voice_id = voice.id;
+        for _ in 0..3 {
+            harness.frame(vec![], egui::Modifiers::NONE);
+        }
+        let loads = harness
+            .sent
+            .iter()
+            .filter(|command| {
+                matches!(command, Command::LoadAttachment { id, .. } if *id == voice_id)
+            })
+            .count();
+        assert_eq!(loads, 1);
     }
 
     fn warmed_up() -> Harness {

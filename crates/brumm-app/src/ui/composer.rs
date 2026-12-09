@@ -3,6 +3,8 @@
 //! A draft over the text limit is kept and not sent; a notice above the pill says why.
 //! Editing a sent message reuses the pill (see `editing.rs`): a banner above it, a check mark as
 //! the button, Enter saves, Esc cancels. ↑ in an empty composer edits the last own text message.
+//! With an empty draft (desktop) the send button is a microphone: hold it to record a voice
+//! message (`voice/`); the pill makes way for the recording strip meanwhile.
 
 use brumm_core::{
     api::{Command, ConversationId},
@@ -17,6 +19,7 @@ use crate::{
         emoji,
         files::{FileDialogs, format_size},
         icons, theme,
+        voice::VoiceUi,
     },
     web_clipboard, web_ime,
 };
@@ -43,6 +46,10 @@ pub struct Composer<'a> {
     pub replying: &'a mut Option<Replying>,
     /// The newest own text message of this chat: what ↑ edits.
     pub last_own_text: Option<(MessageId, &'a str)>,
+    /// Voice recording; `None` leaves the composer text-only.
+    pub voice: Option<&'a mut VoiceUi>,
+    /// A call holds the microphone: recording is refused.
+    pub call_active: bool,
 }
 
 pub struct Output {
@@ -61,6 +68,8 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
         editing,
         replying,
         last_own_text,
+        voice,
+        call_active,
     } = composer;
     let input_id = ui.make_persistent_id(("composer", conversation));
     let had_focus = ui.memory(|memory| memory.has_focus(input_id));
@@ -127,17 +136,37 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
             .color(theme::DANGER),
         );
     }
+    if let Some(notice) = voice.as_deref().and_then(VoiceUi::notice) {
+        ui.label(egui::RichText::new(notice).small().color(theme::MUTED_TEXT));
+    }
+    let recording = voice
+        .as_deref()
+        .is_some_and(|voice| voice.is_recording(conversation));
+    let shows_mic = VoiceUi::SUPPORTED
+        && (recording || (draft.trim().is_empty() && editing.is_none()));
     let mut send_clicked = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = ATTACH_GAP;
-        if attach_button(ui) {
+        if !recording && attach_button(ui) {
             dialogs.pick_attachment(ui.ctx(), conversation);
         }
         // Right-to-left: the send button takes its space first, the pill fills the rest. A
         // hand-computed width would overflow and fight the sidebar resize.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            send_clicked = send_button(ui, input_id, sendable, editing.is_some());
-            pill(ui, input_id, draft);
+            match voice.filter(|_| shows_mic) {
+                Some(voice) => {
+                    voice.mic_button(ui, conversation, call_active);
+                    if recording {
+                        voice.recording_strip(ui);
+                    } else {
+                        pill(ui, input_id, draft);
+                    }
+                }
+                None => {
+                    send_clicked = send_button(ui, input_id, sendable, editing.is_some());
+                    pill(ui, input_id, draft);
+                }
+            }
         });
     });
 
@@ -374,6 +403,8 @@ mod tests {
                             editing: &mut editing,
                             replying: &mut replying,
                             last_own_text: None,
+                            voice: None,
+                            call_active: false,
                         };
                         show(ui, composer, &mut commands);
                         height = ui.min_rect().height();

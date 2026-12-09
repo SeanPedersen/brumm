@@ -5,7 +5,7 @@
 //! pages follow on scroll-up), and caches for
 //! conversations and file bytes are bounded so long chats cannot grow RAM without limit.
 //! Photo bytes are not decoded here. An attachment event is queued and a background thread
-//! builds the preview.
+//! builds the preview. Voice message bytes skip that thread and are cached as they are.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -505,12 +505,20 @@ impl AppState {
                 id,
                 data,
             } => {
-                self.pending_previews.push_back(PendingPreview {
-                    conversation,
-                    id,
-                    bytes: data,
-                    max_edge: crate::ui::files::preview_max_edge(ctx.pixels_per_point()),
-                });
+                if self.is_voice_message(&conversation, &id) {
+                    let loaded = LoadedAttachment {
+                        bytes: arc_bytes(data),
+                        image_size: None,
+                    };
+                    self.remember_attachment((conversation, id), loaded, ctx);
+                } else {
+                    self.pending_previews.push_back(PendingPreview {
+                        conversation,
+                        id,
+                        bytes: data,
+                        max_edge: crate::ui::files::preview_max_edge(ctx.pixels_per_point()),
+                    });
+                }
             }
             Event::ImagePreview {
                 conversation,
@@ -626,6 +634,14 @@ impl AppState {
                 ctx.forget_image(&attachment_uri(&oldest.1));
             }
         }
+    }
+
+    fn is_voice_message(&self, conversation: &ConversationId, id: &MessageId) -> bool {
+        self.conversations
+            .get(conversation)
+            .and_then(|messages| messages.iter().find(|message| message.id == *id))
+            .and_then(|message| message.attachment.as_ref())
+            .is_some_and(|attachment| brumm_core::voice::is_voice_name(&attachment.name))
     }
 
     pub(crate) fn take_pending_preview(&mut self) -> Option<PendingPreview> {
@@ -986,5 +1002,31 @@ mod tests {
         assert_eq!(loaded.image_size, Some((2000, 1000)));
         assert!(loaded.bytes.len() < 64 * 1024);
         assert!(loaded.bytes.len() < source_len);
+    }
+
+    #[test]
+    fn voice_message_bytes_are_cached_without_the_image_thread() {
+        let mut state = AppState::default();
+        let conversation = chat(5);
+        let mut voice = message(conversation, 6);
+        voice.text.clear();
+        voice.attachment = Some(brumm_core::api::AttachmentView {
+            name: brumm_core::voice::file_name("2026-12-09_10-00-00"),
+            size: 3,
+        });
+        state.conversations.insert(conversation, vec![voice]);
+        let ctx = egui::Context::default();
+        state.apply(
+            Event::Attachment {
+                conversation,
+                id: [6; 16],
+                data: Arc::new(vec![1, 2, 3]),
+            },
+            &ctx,
+        );
+        assert!(state.take_pending_preview().is_none());
+        let loaded = state.attachments.get(&(conversation, [6; 16])).expect("cached");
+        assert_eq!(&loaded.bytes[..], &[1, 2, 3]);
+        assert_eq!(loaded.image_size, None);
     }
 }

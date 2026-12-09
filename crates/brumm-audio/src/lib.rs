@@ -3,7 +3,7 @@
 //! RNNoise suppression, gate, automatic gain, limiter) and Opus. [`Controls`] carries the
 //! user's [`SoundSettings`] to the audio callbacks live, and the level meter back.
 //! [`MicMonitor`] feeds the meter while the settings screen is open, [`MicTest`] lets the user
-//! hear themselves, [`play_tone`] rings. Nothing here loads until a call, the settings
+//! hear themselves, [`play_tone`] rings, and [`voice`] records and plays voice messages. Nothing here loads until a call, the settings
 //! screen or a ring needs it, so the app's startup and memory stay untouched.
 //!
 //! cpal streams are not `Send` on every platform, so each lives on its own thread for as long
@@ -20,6 +20,7 @@ mod mic_test;
 mod mix;
 pub mod settings;
 mod tones;
+pub mod voice;
 
 use std::{
     sync::mpsc::{self, RecvTimeoutError},
