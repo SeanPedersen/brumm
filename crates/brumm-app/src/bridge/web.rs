@@ -80,6 +80,11 @@ impl CoreBridge {
     pub fn drain(&mut self) -> impl Iterator<Item = Event> + '_ {
         std::iter::from_fn(|| self.events.try_recv().ok())
     }
+
+    /// Each tab opens its own profile directory; there is no lock to wait for.
+    pub fn profile_in_use(&self) -> bool {
+        false
+    }
 }
 
 impl Drop for CoreBridge {

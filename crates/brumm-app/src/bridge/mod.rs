@@ -5,7 +5,7 @@
 #[cfg(not(target_family = "wasm"))]
 mod native;
 #[cfg(not(target_family = "wasm"))]
-pub use native::{CoreBridge, wait_for_drain};
+pub use native::{CoreBridge, EXIT_WAIT, wait_for_drain};
 
 #[cfg(target_family = "wasm")]
 mod web;

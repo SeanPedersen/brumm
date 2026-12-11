@@ -19,6 +19,9 @@ pub struct BrummApp {
     /// The browser owns the tab size; only the desktop window remembers its size.
     #[cfg(not(target_family = "wasm"))]
     window_size: WindowSize,
+    /// Hides the window on close and keeps it alive until the core's drain is over.
+    #[cfg(not(target_family = "wasm"))]
+    closing: crate::closing::Closing,
     previews: PreviewLoader,
     /// Sound settings: outlive the view state (a log-out keeps them).
     sound: ui::sound::SoundUi,
@@ -44,6 +47,8 @@ impl BrummApp {
             view: ui::ViewState::default(),
             #[cfg(not(target_family = "wasm"))]
             window_size,
+            #[cfg(not(target_family = "wasm"))]
+            closing: Default::default(),
             previews: PreviewLoader::start(),
             #[cfg(not(target_family = "wasm"))]
             voice: ui::voice::VoiceUi::new(sound.clone()),
@@ -65,6 +70,7 @@ impl eframe::App for BrummApp {
             let size = ctx.input(|input| input.viewport_rect().size());
             self.window_size.observe(size);
             self.window_size.flush_if_due();
+            self.closing.tick(ctx, &mut self.core);
         }
         for event in self.core.drain() {
             match event {
@@ -110,7 +116,7 @@ impl eframe::App for BrummApp {
         crate::touch::begin_frame(ui.ctx());
         ui::errors::show(ui, &mut self.state);
         match self.state.phase() {
-            Phase::Starting => ui::starting::show(ui),
+            Phase::Starting => ui::starting::show(ui, self.core.profile_in_use()),
             Phase::Onboarding => ui::onboarding::show(
                 ui,
                 &mut self.view.onboarding,

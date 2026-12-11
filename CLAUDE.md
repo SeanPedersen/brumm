@@ -139,8 +139,11 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   in that window used to leave the message in the outbox until the next launch. On shutdown `node/drain.rs` posts every
   unmailboxed outbox entry to the relays at once (cap `SHUTDOWN_DRAIN_MAX`, 10 s), and `main` waits for it in `bridge::wait_for_drain` after
   the window is gone (`NodeConfig::on_drained` fires after the drain, not after the slow graceful network teardown, so closing
-  the window is instant; the process used to kill the core mid-drain). `brumm_host::ProfileLock` (`brumm.lock`, held for the core's whole life
-  incl. the drain) makes a relaunch wait for it and refuses a second live instance: two processes on one DB would
+  the window is instant; the process used to kill the core mid-drain). The window itself must not wait for the drain:
+  `closing.rs` answers a close request with `CancelClose` + `Visible(false)`, stops the core and sends the real `Close` once
+  `CoreBridge::stopped` (eframe keeps ticking `logic` for hidden windows; macOS kept a closed window on screen while `main` blocked). `brumm_host::ProfileLock` (`brumm.lock`, held for the core's whole life
+  incl. the drain) makes a relaunch wait for it; the app waits without limit (`ProfileLock::try_acquire` polling in the bridge) and shows
+  "already open with this profile" instead of the spinner until the other process is gone: two processes on one DB would
   diverge the Olm ratchets. A browser tab cannot drain, so on wasm `enqueue_to_own_devices` also posts to the mailbox
   at enqueue time (not on native: no extra relay traffic). Tests: `tests/mailbox.rs` (quit right after send, Notes via relay).
 - **Headless hosts (#14, SPEC.md §15): H1–H4 done.** Bots/agents are ordinary user identities, one
