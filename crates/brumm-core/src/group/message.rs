@@ -67,7 +67,10 @@ pub enum GroupPayload {
     DeviceKeys(DeviceKeys),
     /// A checkpoint stored as a blob (the encoded [`Checkpoint`], `len` bytes); members fetch
     /// it from whoever has it.
-    CheckpointBlob { blob: BlobHash, len: u64 },
+    CheckpointBlob {
+        blob: BlobHash,
+        len: u64,
+    },
     /// The sender edits the text of a message it wrote.
     Edit(wire::Edit),
 }
@@ -313,7 +316,9 @@ mod tests {
     #[test]
     fn a_message_opens_with_the_right_key_and_detects_tampering() {
         let device_secret = iroh::SecretKey::generate().to_bytes();
-        let device = SigningKey::from_bytes(&device_secret).verifying_key().to_bytes();
+        let device = SigningKey::from_bytes(&device_secret)
+            .verifying_key()
+            .to_bytes();
         let epoch_secret = random_secret();
         let mut sender = ChainState::new(&epoch_secret, &device);
         let (counter, key) = sender.next_key();
@@ -322,7 +327,8 @@ mod tests {
             sent_at_ms: 5,
             body: Body::Text("hello group".into()),
         });
-        let message = GroupMessage::seal(&device_secret, [2; 32], [3; 16], counter, &key, 5, &payload);
+        let message =
+            GroupMessage::seal(&device_secret, [2; 32], [3; 16], counter, &key, 5, &payload);
         assert!(message.verify());
 
         let mut receiver = ChainState::new(&epoch_secret, &device);
@@ -356,7 +362,10 @@ mod tests {
         let grant = KeyGrant::new(&granter, [2; 32], &epoch, &asker_keys, 4);
         assert!(grant.verify());
         let opened = grant.open(&asker_id, &asker, 5).unwrap();
-        assert_eq!((opened.secret, opened.heads.clone()), (epoch.secret, epoch.heads.clone()));
+        assert_eq!(
+            (opened.secret, opened.heads.clone()),
+            (epoch.secret, epoch.heads.clone())
+        );
         assert!(grant.open(&asker_id, &granter, 5).is_none());
         let mut forged = grant.clone();
         forged.heads.push([9; 32]);

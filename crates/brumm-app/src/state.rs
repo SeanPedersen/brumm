@@ -14,8 +14,8 @@ use std::{
 
 use brumm_core::{
     api::{
-        CallView, Command, ContactView, ConversationId, DeviceView, Event, GroupId, GroupInvitationView,
-        GroupView, MemberView, MessageView, ProfileView, Trust,
+        CallView, Command, ContactView, ConversationId, DeviceView, Event, GroupId,
+        GroupInvitationView, GroupView, MemberView, MessageView, ProfileView, Trust,
     },
     identity::UserKey,
     wire::MessageId,
@@ -457,7 +457,10 @@ impl AppState {
             Event::MessagesDeleted { conversation, ids } => {
                 if let Some(messages) = self.conversations.get_mut(&conversation) {
                     messages.retain(|message| !ids.contains(&message.id));
-                    for reply in messages.iter_mut().filter_map(|message| message.reply.as_mut()) {
+                    for reply in messages
+                        .iter_mut()
+                        .filter_map(|message| message.reply.as_mut())
+                    {
                         if ids.contains(&reply.id) {
                             reply.state = brumm_core::api::ReplyState::Deleted;
                             reply.text.clear();
@@ -1025,7 +1028,10 @@ mod tests {
             &ctx,
         );
         assert!(state.take_pending_preview().is_none());
-        let loaded = state.attachments.get(&(conversation, [6; 16])).expect("cached");
+        let loaded = state
+            .attachments
+            .get(&(conversation, [6; 16]))
+            .expect("cached");
         assert_eq!(&loaded.bytes[..], &[1, 2, 3]);
         assert_eq!(loaded.image_size, None);
     }

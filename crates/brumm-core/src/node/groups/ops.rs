@@ -12,8 +12,9 @@ use crate::{
     api::{DeliveryStatus, Direction, Event, GroupStatus},
     clock::now_ms,
     group::{
-        GroupId, GroupOp, OpKind, group_id, is_valid_group_name,
+        GroupId, GroupOp, OpKind,
         epochs::Epoch,
+        group_id, is_valid_group_name,
         keys::random_secret,
         message::GroupPayload,
         oplog::{self, Change, FoldedOp},
@@ -40,7 +41,10 @@ impl Node {
         members: Vec<UserKey>,
     ) -> Result<()> {
         let name = name.trim().to_owned();
-        ensure!(is_valid_group_name(&name), "the group name is empty or too long");
+        ensure!(
+            is_valid_group_name(&name),
+            "the group name is empty or too long"
+        );
         let me = self.active_me()?;
         let nonce: [u8; 16] = rand::random();
         let group = group_id(&me.user_key(), &nonce);
@@ -58,7 +62,11 @@ impl Node {
         let runtime = GroupRuntime::new(folded, vec![create], GroupStatus::Active);
         self.groups.insert(group, runtime);
         self.refresh_devices(&group)?;
-        let root = Epoch::root(random_secret(), self.group(&group)?.state().heads.clone(), now_ms());
+        let root = Epoch::root(
+            random_secret(),
+            self.group(&group)?.state().heads.clone(),
+            now_ms(),
+        );
         self.store_epoch(&group, root)?;
         self.save_group_state(&group)?;
         self.update_sending_epoch(&group)?;
@@ -74,7 +82,11 @@ impl Node {
 
     /// Signs `kind` on the current heads, checks it is allowed, posts it to the group and
     /// applies it.
-    pub(in crate::node) fn change_group(&mut self, group: GroupId, kind: OpKind) -> Result<GroupOp> {
+    pub(in crate::node) fn change_group(
+        &mut self,
+        group: GroupId,
+        kind: OpKind,
+    ) -> Result<GroupOp> {
         self.active_me()?;
         let runtime = self.group(&group)?;
         ensure!(runtime.is_active(), "you are no longer in this group");
@@ -82,8 +94,12 @@ impl Node {
         let op = GroupOp::new(&self.active_me()?.user, group, heads, now_ms(), kind);
         let mut trial = self.group(&group)?.state().clone();
         let allowed = oplog::extend(&mut trial, &op).is_some_and(|folded| folded.change.is_some());
-        ensure!(op.verify() && allowed, "you are not allowed to do that in this group");
-        let posted_in = self.post_group_payload(&group, GroupPayload::Op(Box::new(op.clone())), None)?;
+        ensure!(
+            op.verify() && allowed,
+            "you are not allowed to do that in this group"
+        );
+        let posted_in =
+            self.post_group_payload(&group, GroupPayload::Op(Box::new(op.clone())), None)?;
         self.apply_ops(&group, vec![op.clone()], OpSource::Local)?;
         if matches!(op.kind, OpKind::Add { .. })
             && let Some(epoch) = self.group(&group)?.epochs.get(&posted_in).cloned()
@@ -96,11 +112,18 @@ impl Node {
 
     pub(in crate::node) fn rename_group(&mut self, group: GroupId, name: String) -> Result<()> {
         let name = name.trim().to_owned();
-        ensure!(is_valid_group_name(&name), "the group name is empty or too long");
+        ensure!(
+            is_valid_group_name(&name),
+            "the group name is empty or too long"
+        );
         self.change_group(group, OpKind::Rename { name }).map(drop)
     }
 
-    pub(in crate::node) fn set_group_avatar(&mut self, group: GroupId, image: Vec<u8>) -> Result<()> {
+    pub(in crate::node) fn set_group_avatar(
+        &mut self,
+        group: GroupId,
+        image: Vec<u8>,
+    ) -> Result<()> {
         ensure!(image.len() <= MAX_AVATAR_BYTES, "group photo is too large");
         let blob = (!image.is_empty()).then(|| *blake3::hash(&image).as_bytes());
         if let Some(hash) = &blob {
@@ -187,12 +210,17 @@ impl Node {
             if *user == me {
                 return "You".to_owned();
             }
-            names.get(user).cloned().unwrap_or_else(|| "Someone".to_owned())
+            names
+                .get(user)
+                .cloned()
+                .unwrap_or_else(|| "Someone".to_owned())
         };
         let mut removed_me = None;
         let mut rekey_mine = None;
         for folded in applied {
-            let Some(change) = &folded.change else { continue };
+            let Some(change) = &folded.change else {
+                continue;
+            };
             if change.needs_rekey() {
                 let mine = folded.author == me;
                 rekey_mine = Some(rekey_mine.unwrap_or(false) || mine);
@@ -200,7 +228,9 @@ impl Node {
             match change {
                 Change::Removed(user) if *user == me => removed_me = Some(GroupStatus::Removed),
                 Change::Left { user, .. } if *user == me => removed_me = Some(GroupStatus::Left),
-                Change::Avatar(blob) => self.group_avatar_changed(group, *blob, Some(folded.author))?,
+                Change::Avatar(blob) => {
+                    self.group_avatar_changed(group, *blob, Some(folded.author))?
+                }
                 _ => {}
             }
             if matches!(source, OpSource::Bulk) {
@@ -269,7 +299,14 @@ impl Node {
             self.emit_avatar(group, &image);
             return Ok(());
         }
-        self.fetch_blob(group, hash, 0, MAX_AVATAR_BYTES as u64, prefer, super::net::BlobPurpose::Avatar)
+        self.fetch_blob(
+            group,
+            hash,
+            0,
+            MAX_AVATAR_BYTES as u64,
+            prefer,
+            super::net::BlobPurpose::Avatar,
+        )
     }
 
     /// Fetches the group photo if the group has one we do not hold (after joining or a sync).
@@ -291,7 +328,9 @@ impl Node {
         offset: u32,
         limit: u32,
     ) -> Result<()> {
-        let (members, total) = self.store.group_members_page(&group, &query, offset, limit)?;
+        let (members, total) = self
+            .store
+            .group_members_page(&group, &query, offset, limit)?;
         self.events.emit(Event::Members {
             group,
             query,
@@ -362,11 +401,15 @@ fn system_lines(change: &Change, author: &str, name: &dyn Fn(&UserKey) -> String
         Change::RoleSet { user, admin: false } => {
             vec![format!("{} is no longer an admin", name(user))]
         }
-        Change::Renamed(group_name) => vec![format!("{author} renamed the group to “{group_name}”")],
+        Change::Renamed(group_name) => {
+            vec![format!("{author} renamed the group to “{group_name}”")]
+        }
         Change::Announcement(true) => vec!["Only admins can post now".to_owned()],
         Change::Announcement(false) => vec!["Everyone can post now".to_owned()],
         Change::Avatar(_) => vec![format!("{author} changed the group photo")],
         Change::HistorySharing(true) => vec!["New members see the last days of history".to_owned()],
-        Change::HistorySharing(false) => vec!["New members no longer see earlier messages".to_owned()],
+        Change::HistorySharing(false) => {
+            vec!["New members no longer see earlier messages".to_owned()]
+        }
     }
 }

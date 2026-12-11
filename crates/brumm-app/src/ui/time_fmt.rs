@@ -66,3 +66,24 @@ pub fn list_stamp(unix_ms: u64) -> String {
         zoned.strftime("%d.%m.%y").to_string()
     }
 }
+
+/// "today at 14:05", "yesterday at 14:05", "Mar 4 at 14:05" or "Mar 4, 2025".
+pub fn moment(unix_ms: u64) -> String {
+    let Some((date, zoned)) = local_date(unix_ms) else {
+        return String::new();
+    };
+    let today = Timestamp::now()
+        .to_zoned_datetime(TimeZone::system())
+        .date();
+    let clock = zoned.strftime("%H:%M");
+    if date == today {
+        return format!("today at {clock}");
+    }
+    if today.yesterday().ok() == Some(date) {
+        return format!("yesterday at {clock}");
+    }
+    if date.year() == today.year() {
+        return format!("{} at {clock}", zoned.strftime("%b %-d"));
+    }
+    zoned.strftime("%b %-d, %Y").to_string()
+}

@@ -126,7 +126,11 @@ impl From<&ContactView> for Room {
 }
 
 /// Every room we can name: Notes (with an identity), contacts, then groups.
-pub fn rooms(me: Option<&ProfileView>, contacts: &[ContactView], groups: &[GroupView]) -> Vec<Room> {
+pub fn rooms(
+    me: Option<&ProfileView>,
+    contacts: &[ContactView],
+    groups: &[GroupView],
+) -> Vec<Room> {
     let notes = me.map(|me| Room {
         id: room_id(&ConversationId::Direct(me.user_key)),
         kind: RoomKind::Notes,
@@ -146,7 +150,11 @@ pub fn resolve_in(snapshot: &Snapshot, query: &str) -> Result<ConversationId, Ro
             .map(|owner| ConversationId::Direct(owner.user_key))
             .ok_or_else(|| RoomError::NotFound(OWNER_ALIAS.to_owned()));
     }
-    let rooms = rooms(snapshot.profile.as_ref(), &snapshot.contacts, &snapshot.groups);
+    let rooms = rooms(
+        snapshot.profile.as_ref(),
+        &snapshot.contacts,
+        &snapshot.groups,
+    );
     resolve_room(query, &rooms)
 }
 
@@ -157,7 +165,10 @@ pub enum RoomError {
     #[error("no room is called {0:?}")]
     NotFound(String),
     #[error("{query:?} could mean several rooms, use an id: {}", .candidates.join(", "))]
-    Ambiguous { query: String, candidates: Vec<String> },
+    Ambiguous {
+        query: String,
+        candidates: Vec<String>,
+    },
 }
 
 /// A room id (`d:…` / `g:…`) or the name of exactly one room (case does not matter).
@@ -422,14 +433,29 @@ impl From<&GroupInvitationView> for Invitation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Notice {
-    Message { message: Message },
-    Status { room: String, id: String, status: Status },
-    Deleted { room: String, ids: Vec<String> },
-    Invitation { invitations: Vec<Invitation> },
+    Message {
+        message: Message,
+    },
+    Status {
+        room: String,
+        id: String,
+        status: Status,
+    },
+    Deleted {
+        room: String,
+        ids: Vec<String>,
+    },
+    Invitation {
+        invitations: Vec<Invitation>,
+    },
     /// A contact was added or a group changed.
-    Room { room: Room },
+    Room {
+        room: Room,
+    },
     /// Many messages changed at once (history sync): read these rooms again.
-    Changed { rooms: Vec<String> },
+    Changed {
+        rooms: Vec<String>,
+    },
     /// Events were dropped because the subscriber was too slow: read again from the cursor.
     Lagged,
 }
@@ -460,9 +486,7 @@ impl Notice {
             Event::ContactAdded(contact) => Self::Room {
                 room: contact.into(),
             },
-            Event::GroupChanged(group) => Self::Room {
-                room: group.into(),
-            },
+            Event::GroupChanged(group) => Self::Room { room: group.into() },
             Event::ConversationsChanged(conversations) => Self::Changed {
                 rooms: conversations.iter().map(room_id).collect(),
             },
@@ -533,7 +557,10 @@ mod tests {
 
     #[test]
     fn ids_round_trip() {
-        for conversation in [ConversationId::Direct([7; 32]), ConversationId::Group([9; 32])] {
+        for conversation in [
+            ConversationId::Direct([7; 32]),
+            ConversationId::Group([9; 32]),
+        ] {
             let id = room_id(&conversation);
             assert_eq!(parse_room_id(&id).unwrap().unwrap(), conversation);
             let (prefix, key) = id.split_at(DIRECT_PREFIX.len());
@@ -556,14 +583,34 @@ mod tests {
             &[group(5, "Ops"), group(6, "Agents")],
         );
         assert_eq!(rooms[0].kind, RoomKind::Notes);
-        assert_eq!(resolve_room("notes", &rooms), Ok(ConversationId::Direct([1; 32])));
-        assert_eq!(resolve_room(" alice ", &rooms), Ok(ConversationId::Direct([2; 32])));
-        assert_eq!(resolve_room("Agents", &rooms), Ok(ConversationId::Group([6; 32])));
+        assert_eq!(
+            resolve_room("notes", &rooms),
+            Ok(ConversationId::Direct([1; 32]))
+        );
+        assert_eq!(
+            resolve_room(" alice ", &rooms),
+            Ok(ConversationId::Direct([2; 32]))
+        );
+        assert_eq!(
+            resolve_room("Agents", &rooms),
+            Ok(ConversationId::Group([6; 32]))
+        );
         let group_id = room_id(&ConversationId::Group([5; 32]));
-        assert_eq!(resolve_room(&group_id, &rooms), Ok(ConversationId::Group([5; 32])));
-        assert!(matches!(resolve_room("OPS", &rooms), Err(RoomError::Ambiguous { candidates, .. }) if candidates.len() == 2));
-        assert_eq!(resolve_room("carol", &rooms), Err(RoomError::NotFound("carol".into())));
-        assert!(matches!(resolve_room("g:xyz", &rooms), Err(RoomError::InvalidId(_))));
+        assert_eq!(
+            resolve_room(&group_id, &rooms),
+            Ok(ConversationId::Group([5; 32]))
+        );
+        assert!(
+            matches!(resolve_room("OPS", &rooms), Err(RoomError::Ambiguous { candidates, .. }) if candidates.len() == 2)
+        );
+        assert_eq!(
+            resolve_room("carol", &rooms),
+            Err(RoomError::NotFound("carol".into()))
+        );
+        assert!(matches!(
+            resolve_room("g:xyz", &rooms),
+            Err(RoomError::InvalidId(_))
+        ));
     }
 
     #[test]
@@ -574,8 +621,14 @@ mod tests {
             ..Snapshot::default()
         };
         snapshot.contacts[0].added_at_ms = 50;
-        assert_eq!(resolve_in(&snapshot, "ME"), Ok(ConversationId::Direct([2; 32])));
-        assert_eq!(resolve_in(&snapshot, "later"), Ok(ConversationId::Direct([3; 32])));
+        assert_eq!(
+            resolve_in(&snapshot, "ME"),
+            Ok(ConversationId::Direct([2; 32]))
+        );
+        assert_eq!(
+            resolve_in(&snapshot, "later"),
+            Ok(ConversationId::Direct([3; 32]))
+        );
         assert!(resolve_in(&Snapshot::default(), "me").is_err());
     }
 

@@ -22,7 +22,8 @@ const MAX_PROFILE_NAME: usize = 64;
 
 /// The app's data root.
 pub fn default_root() -> Result<PathBuf> {
-    let dirs = directories::ProjectDirs::from("chat", "brumm", "brumm").context("no home directory")?;
+    let dirs =
+        directories::ProjectDirs::from("chat", "brumm", "brumm").context("no home directory")?;
     Ok(dirs.data_dir().to_path_buf())
 }
 
@@ -34,7 +35,9 @@ pub fn check_profile_name(name: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !valid {
-        bail!("invalid profile name {name:?}: use 1-{MAX_PROFILE_NAME} letters, digits, '-' or '_'");
+        bail!(
+            "invalid profile name {name:?}: use 1-{MAX_PROFILE_NAME} letters, digits, '-' or '_'"
+        );
     }
     Ok(())
 }

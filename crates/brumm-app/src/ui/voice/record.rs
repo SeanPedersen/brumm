@@ -35,8 +35,14 @@ const MS_PER_TENTH: u128 = 100;
 
 impl VoiceUi {
     /// The microphone in place of the send button: pressing it starts a recording.
-    pub fn mic_button(&mut self, ui: &mut egui::Ui, conversation: ConversationId, call_active: bool) {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(BUTTON_SIZE), Sense::click_and_drag());
+    pub fn mic_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        conversation: ConversationId,
+        call_active: bool,
+    ) {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::splat(BUTTON_SIZE), Sense::click_and_drag());
         if response.is_pointer_button_down_on()
             && let Some(pos) = response.interact_pointer_pos()
         {
@@ -99,7 +105,11 @@ impl VoiceUi {
             (SENDING_LABEL, 0.0, 1.0)
         } else {
             let slide = recording.slide.min(0.0);
-            (CANCEL_LABEL, slide * LABEL_FOLLOW, 1.0 + slide / CANCEL_SLIDE)
+            (
+                CANCEL_LABEL,
+                slide * LABEL_FOLLOW,
+                1.0 + slide / CANCEL_SLIDE,
+            )
         };
         painter.text(
             pos2(rect.center().x + offset, rect.center().y),

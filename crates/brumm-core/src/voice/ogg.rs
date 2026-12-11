@@ -78,7 +78,8 @@ pub fn write<'a>(
     let mut granule = 0;
     while let Some(packet) = audio.next() {
         let needed = packet.data.len() / SEGMENT_BYTES + 1;
-        if !page.is_empty() && (segments + needed > MAX_SEGMENTS || page.len() == PACKETS_PER_PAGE) {
+        if !page.is_empty() && (segments + needed > MAX_SEGMENTS || page.len() == PACKETS_PER_PAGE)
+        {
             writer.page(&page, granule, 0);
             page.clear();
             segments = 0;
@@ -122,7 +123,8 @@ impl PageWriter {
             self.out.extend_from_slice(packet);
         }
         let checksum = crc(&self.out[start..]);
-        self.out[start + CRC_OFFSET..start + CRC_OFFSET + 4].copy_from_slice(&checksum.to_le_bytes());
+        self.out[start + CRC_OFFSET..start + CRC_OFFSET + 4]
+            .copy_from_slice(&checksum.to_le_bytes());
         self.sequence += 1;
     }
 }
@@ -242,20 +244,37 @@ mod tests {
         for (read, written) in packets[2..].iter().zip(&audio) {
             assert_eq!(&read.0, written);
         }
-        assert_eq!(pages(&bytes).last().map(|page| page.granule), Some(120 * 960));
+        assert_eq!(
+            pages(&bytes).last().map(|page| page.granule),
+            Some(120 * 960)
+        );
     }
 
     #[test]
     fn a_packet_of_exactly_255_bytes_gets_a_terminating_zero_segment() {
         let data = vec![9u8; 255];
-        let bytes = write(1, &[b"h"], [Packet { data: &data, granule: 960 }]);
+        let bytes = write(
+            1,
+            &[b"h"],
+            [Packet {
+                data: &data,
+                granule: 960,
+            }],
+        );
         assert_eq!(packets_of(&bytes)[1].0, data);
     }
 
     #[test]
     fn a_corrupted_page_stops_the_walk() {
         let data = vec![1u8; 10];
-        let mut bytes = write(1, &[b"h"], [Packet { data: &data, granule: 960 }]);
+        let mut bytes = write(
+            1,
+            &[b"h"],
+            [Packet {
+                data: &data,
+                granule: 960,
+            }],
+        );
         let last = bytes.len() - 1;
         bytes[last] ^= 0xFF;
         assert_eq!(pages(&bytes).count(), 1);

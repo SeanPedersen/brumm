@@ -8,7 +8,10 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{Store, blob_array};
 use crate::{
-    api::{GroupInvitationView, GroupStatus, InvitationStage, GroupView, MemberView, ReactionsView, Role},
+    api::{
+        GroupInvitationView, GroupStatus, GroupView, InvitationStage, MemberView, ReactionsView,
+        Role,
+    },
     group::{
         DeviceKey, DeviceKeys, GroupId, GroupOp, OpHash,
         checkpoint::Checkpoint,
@@ -192,9 +195,7 @@ impl Store {
 
     /// Ids of the groups we are in (not left or removed).
     pub fn active_group_ids(&self) -> Result<Vec<GroupId>> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT id FROM groups WHERE status = 0")?;
+        let mut stmt = self.db.prepare("SELECT id FROM groups WHERE status = 0")?;
         let rows = stmt.query_map([], |row| blob_array(row, 0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -359,7 +360,12 @@ impl Store {
              ORDER BY role, display_name COLLATE NOCASE LIMIT ?3 OFFSET ?4",
         )?;
         let rows = stmt.query_map(
-            params![group.as_slice(), pattern, i64::from(limit), i64::from(offset)],
+            params![
+                group.as_slice(),
+                pattern,
+                i64::from(limit),
+                i64::from(offset)
+            ],
             |row| {
                 Ok(MemberView {
                     user_key: blob_array(row, 0)?,
@@ -451,7 +457,12 @@ impl Store {
         Ok(())
     }
 
-    pub fn chain(&self, group: &GroupId, epoch: &EpochId, device: &DeviceKey) -> Result<Option<Vec<u8>>> {
+    pub fn chain(
+        &self,
+        group: &GroupId,
+        epoch: &EpochId,
+        device: &DeviceKey,
+    ) -> Result<Option<Vec<u8>>> {
         Ok(self
             .db
             .query_row(
@@ -628,7 +639,9 @@ impl Store {
     }
 
     pub fn pending_logs(&self) -> Result<Vec<(GroupId, Vec<u8>)>> {
-        let mut stmt = self.db.prepare("SELECT group_id, record FROM group_pending_logs")?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT group_id, record FROM group_pending_logs")?;
         let rows = stmt.query_map([], |row| Ok((blob_array(row, 0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -645,8 +658,10 @@ impl Store {
     }
 
     pub fn delete_pending_log(&self, group: &GroupId) -> Result<()> {
-        self.db
-            .execute("DELETE FROM group_pending_logs WHERE group_id = ?1", params![group.as_slice()])?;
+        self.db.execute(
+            "DELETE FROM group_pending_logs WHERE group_id = ?1",
+            params![group.as_slice()],
+        )?;
         Ok(())
     }
 
@@ -664,7 +679,13 @@ impl Store {
             .optional()?)
     }
 
-    pub fn save_invitation(&self, group: &GroupId, inviter: &UserKey, record: &[u8], now_ms: u64) -> Result<()> {
+    pub fn save_invitation(
+        &self,
+        group: &GroupId,
+        inviter: &UserKey,
+        record: &[u8],
+        now_ms: u64,
+    ) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO group_invitations (group_id, inviter, record, received_at_ms) VALUES (?1, ?2, ?3, ?4)",
             params![group.as_slice(), inviter.as_slice(), record, now_ms as i64],
@@ -843,7 +864,11 @@ impl Store {
              WHERE conversation = ?1 AND emoji != '' ORDER BY at_ms",
         )?;
         let rows = stmt.query_map(params![conversation.to_stored()], |row| {
-            Ok((blob_array::<16>(row, 0)?, row.get::<_, bool>(1)?, row.get::<_, String>(2)?))
+            Ok((
+                blob_array::<16>(row, 0)?,
+                row.get::<_, bool>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         let mut by_message = std::collections::HashMap::<MessageId, ReactionsView>::new();
         for row in rows {
@@ -919,11 +944,17 @@ mod tests {
         assert!(store.log_insert(&group, &[1; 32], 10, b"a", 1).unwrap());
         assert!(!store.log_insert(&group, &[1; 32], 10, b"a", 1).unwrap());
         let items = store.log_items(&group, 0).unwrap();
-        assert_eq!(items.iter().map(|item| item.sent_at_ms).collect::<Vec<_>>(), vec![10, 20]);
+        assert_eq!(
+            items.iter().map(|item| item.sent_at_ms).collect::<Vec<_>>(),
+            vec![10, 20]
+        );
         assert_eq!(store.log_unprocessed(&group).unwrap().len(), 2);
         store.log_mark_processed(&group, &[1; 32]).unwrap();
         assert_eq!(store.log_unprocessed(&group).unwrap().len(), 1);
-        assert_eq!(store.log_get(&group, &[[2; 32], [9; 32]]).unwrap(), vec![b"b".to_vec()]);
+        assert_eq!(
+            store.log_get(&group, &[[2; 32], [9; 32]]).unwrap(),
+            vec![b"b".to_vec()]
+        );
 
         store.put_blob(&[5; 32], b"0123456789", 1).unwrap();
         assert_eq!(store.blob_range(&[5; 32], 2, 3).unwrap().unwrap(), b"234");
@@ -943,7 +974,9 @@ mod tests {
         };
         assert!(store.insert_epoch(&group, &row(1)).unwrap());
         assert!(store.insert_epoch(&group, &row(2)).unwrap());
-        store.save_chain(&group, &[1; 16], &[3; 32], b"chain").unwrap();
+        store
+            .save_chain(&group, &[1; 16], &[3; 32], b"chain")
+            .unwrap();
         store.retire_epochs_except(&group, &[2; 16], 100).unwrap();
         assert_eq!(store.prune_epochs(50).unwrap(), 0);
         assert_eq!(store.prune_epochs(200).unwrap(), 1);

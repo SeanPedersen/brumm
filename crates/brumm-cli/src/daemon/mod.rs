@@ -30,8 +30,7 @@ use tokio::{
 
 use crate::{
     host::{
-        Host, HostConfig,
-        methods,
+        Host, HostConfig, methods,
         session::{DaemonControl, Session},
     },
     paths,
@@ -85,7 +84,12 @@ impl State {
         if self.connections.load(Ordering::Relaxed) > 0 {
             return None;
         }
-        Some(self.quiet_since.lock().unwrap_or_else(PoisonError::into_inner).elapsed())
+        Some(
+            self.quiet_since
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .elapsed(),
+        )
     }
 }
 
@@ -101,7 +105,11 @@ impl Connected {
 
 impl Drop for Connected {
     fn drop(&mut self) {
-        *self.0.quiet_since.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *self
+            .0
+            .quiet_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
         self.0.connections.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -193,8 +201,12 @@ async fn shutdown_signal() {
 
 /// One connection: reads requests, runs each in its own task, writes answers and
 /// notifications through the bounded outbound queue.
-pub async fn serve<S>(stream: S, host: Arc<Host>, control: Arc<dyn DaemonControl>, connected: impl Send + 'static)
-where
+pub async fn serve<S>(
+    stream: S,
+    host: Arc<Host>,
+    control: Arc<dyn DaemonControl>,
+    connected: impl Send + 'static,
+) where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     let _connected = connected;
@@ -220,7 +232,8 @@ where
                     let session = session.clone();
                     let outbound = outbound.clone();
                     requests.spawn(async move {
-                        let outcome = methods::call(&session, &request.method, request.params).await;
+                        let outcome =
+                            methods::call(&session, &request.method, request.params).await;
                         if let Some(id) = request.id {
                             let response = Response::new(id, outcome);
                             let _ = outbound.send(encode(&response)).await;
@@ -261,6 +274,9 @@ where
 
 fn encode(response: &Response) -> String {
     serde_json::to_string(response).unwrap_or_else(|err| {
-        format!(r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"{err}"}}}}"#, code::FAILED)
+        format!(
+            r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"{err}"}}}}"#,
+            code::FAILED
+        )
     })
 }

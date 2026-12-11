@@ -9,13 +9,14 @@ use crate::{
     api::{ConversationId, DeliveryStatus, Direction, Event, GroupStatus},
     clock::now_ms,
     group::{
-        GroupId, OpKind, sign_consent,
+        GroupId, OpKind,
         epochs::Epoch,
         join::{
             Acceptance, GroupInvitation, GroupSync, GroupWelcome, InvitationReply, LogSource,
-            MAX_SHARED_HISTORY_BYTES, MAX_SHARED_MESSAGES, OpLog, SHARED_HISTORY_DAYS, SharedMessage,
+            MAX_SHARED_HISTORY_BYTES, MAX_SHARED_MESSAGES, OpLog, SHARED_HISTORY_DAYS,
+            SharedMessage,
         },
-        oplog,
+        oplog, sign_consent,
     },
     identity::{DeviceEntry, UserKey},
     node::Node,
@@ -26,7 +27,11 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 impl Node {
     /// Owner/admin: invites contacts; each joins once it accepts.
-    pub(in crate::node) fn invite_to_group(&mut self, group: GroupId, users: Vec<UserKey>) -> Result<()> {
+    pub(in crate::node) fn invite_to_group(
+        &mut self,
+        group: GroupId,
+        users: Vec<UserKey>,
+    ) -> Result<()> {
         self.require_admin(&group)?;
         let runtime = self.group(&group)?;
         let invitation = GroupInvitation {
@@ -40,9 +45,16 @@ impl Node {
             if members.contains(&user) {
                 continue;
             }
-            self.store.contact(&user)?.context("you can only invite your contacts")?;
+            self.store
+                .contact(&user)?
+                .context("you can only invite your contacts")?;
             self.store.note_invite_sent(&group, &user, now_ms())?;
-            self.enqueue_to_user(&user, rand::random(), Payload::GroupInvitation(invitation.clone()), None)?;
+            self.enqueue_to_user(
+                &user,
+                rand::random(),
+                Payload::GroupInvitation(invitation.clone()),
+                None,
+            )?;
         }
         self.flush_outbox()
     }
@@ -61,26 +73,37 @@ impl Node {
             .load_group(&invitation.group)?
             .is_some_and(|stored| stored.status == GroupStatus::Active);
         if !active {
-            self.store
-                .save_invitation(&invitation.group, &inviter, &wire::encode(&invitation), now_ms())?;
+            self.store.save_invitation(
+                &invitation.group,
+                &inviter,
+                &wire::encode(&invitation),
+                now_ms(),
+            )?;
             self.emit_invitations()?;
         }
         Ok(true)
     }
 
     pub(in crate::node) fn emit_invitations(&self) -> Result<()> {
-        self.events.emit(Event::GroupInvitations(self.store.invitations()?));
+        self.events
+            .emit(Event::GroupInvitations(self.store.invitations()?));
         Ok(())
     }
 
-    pub(in crate::node) fn answer_group_invitation(&mut self, group: GroupId, accept: bool) -> Result<()> {
+    pub(in crate::node) fn answer_group_invitation(
+        &mut self,
+        group: GroupId,
+        accept: bool,
+    ) -> Result<()> {
         let me_key = self.active_me()?.user_key();
         // An accepted invitation stays listed ("waiting to be added") until the welcome is in.
         let inviter = if accept {
             self.store.set_invitation_accepted(&group)?
         } else {
             self.store.delete_pending_log(&group)?;
-            self.store.take_invitation(&group)?.map(|(inviter, _)| inviter)
+            self.store
+                .take_invitation(&group)?
+                .map(|(inviter, _)| inviter)
         }
         .context("no such invitation")?;
         let accept = if accept {
@@ -101,13 +124,22 @@ impl Node {
             None
         };
         let reply = InvitationReply { group, accept };
-        self.enqueue_to_user(&inviter, rand::random(), Payload::GroupInvitationReply(Box::new(reply)), None)?;
+        self.enqueue_to_user(
+            &inviter,
+            rand::random(),
+            Payload::GroupInvitationReply(Box::new(reply)),
+            None,
+        )?;
         self.emit_invitations()?;
         self.flush_outbox()
     }
 
     /// The invitee answered: on accept, sign the `Add` and welcome them.
-    pub(in crate::node) fn receive_invitation_reply(&mut self, from: UserKey, reply: InvitationReply) -> Result<bool> {
+    pub(in crate::node) fn receive_invitation_reply(
+        &mut self,
+        from: UserKey,
+        reply: InvitationReply,
+    ) -> Result<bool> {
         let group = reply.group;
         if !self.store.take_invite_sent(&group, &from)? {
             return Ok(true);
@@ -119,7 +151,10 @@ impl Node {
             return Ok(false);
         }
         let entries = &acceptance.profile.devices.entries;
-        let newcomer_devices: Vec<[u8; 32]> = entries.iter().map(|entry| *entry.device_id().as_bytes()).collect();
+        let newcomer_devices: Vec<[u8; 32]> = entries
+            .iter()
+            .map(|entry| *entry.device_id().as_bytes())
+            .collect();
         let newcomer_relays = relays_of(entries);
         let kind = OpKind::Add {
             member: acceptance.profile,
@@ -152,7 +187,12 @@ impl Node {
             epoch,
             history,
         };
-        self.enqueue_to_user(&from, rand::random(), Payload::GroupWelcome(Box::new(welcome)), None)?;
+        self.enqueue_to_user(
+            &from,
+            rand::random(),
+            Payload::GroupWelcome(Box::new(welcome)),
+            None,
+        )?;
         self.flush_outbox()?;
         Ok(true)
     }
@@ -161,9 +201,9 @@ impl Node {
     fn shared_history(&mut self, group: &GroupId) -> Result<Vec<SharedMessage>> {
         let conversation = ConversationId::Group(*group);
         let since = now_ms().saturating_sub(SHARED_HISTORY_DAYS * DAY_MS);
-        let page = self
-            .store
-            .conversation_page(&conversation, None, Some(MAX_SHARED_MESSAGES as u32))?;
+        let page =
+            self.store
+                .conversation_page(&conversation, None, Some(MAX_SHARED_MESSAGES as u32))?;
         let me = self.me()?.user_key();
         let mut shared = Vec::new();
         let mut bytes = 0;
@@ -197,7 +237,11 @@ impl Node {
     }
 
     /// From the admin who added us.
-    pub(in crate::node) fn receive_group_welcome(&mut self, from: UserKey, welcome: GroupWelcome) -> Result<bool> {
+    pub(in crate::node) fn receive_group_welcome(
+        &mut self,
+        from: UserKey,
+        welcome: GroupWelcome,
+    ) -> Result<bool> {
         let me = self.me()?.user_key();
         let group = welcome.group;
         let log = match welcome.log {
@@ -219,7 +263,12 @@ impl Node {
         }
         // The inviter just reached us: its devices are the first peers to try.
         if let Some(inviter) = folded.state.members.get(&from) {
-            let devices = inviter.profile.devices.entries.iter().map(|entry| *entry.device_id().as_bytes());
+            let devices = inviter
+                .profile
+                .devices
+                .entries
+                .iter()
+                .map(|entry| *entry.device_id().as_bytes());
             self.pending_fetches.hint_seen(group, devices);
         }
         let already = self
@@ -246,7 +295,11 @@ impl Node {
         Ok(true)
     }
 
-    fn insert_shared_history(&mut self, group: &GroupId, history: Vec<SharedMessage>) -> Result<()> {
+    fn insert_shared_history(
+        &mut self,
+        group: &GroupId,
+        history: Vec<SharedMessage>,
+    ) -> Result<()> {
         let conversation = ConversationId::Group(*group);
         let me = self.me()?.user_key();
         for shared in history {
@@ -258,20 +311,40 @@ impl Node {
             if !message.body.is_valid() {
                 continue;
             }
-            let direction = if shared.sender == me { Direction::Outgoing } else { Direction::Incoming };
-            self.store
-                .insert_group_message(&conversation, &message, direction, DeliveryStatus::Delivered, &shared.sender)?;
+            let direction = if shared.sender == me {
+                Direction::Outgoing
+            } else {
+                Direction::Incoming
+            };
+            self.store.insert_group_message(
+                &conversation,
+                &message,
+                direction,
+                DeliveryStatus::Delivered,
+                &shared.sender,
+            )?;
         }
-        self.events.emit(Event::ConversationsChanged(vec![conversation]));
+        self.events
+            .emit(Event::ConversationsChanged(vec![conversation]));
         self.emit_preview(&conversation)
     }
 
     /// Stores a group's log and epochs (welcome or own-device sync) and joins it if active.
-    fn install_group(&mut self, group: GroupId, log: OpLog, epochs: Vec<Epoch>, status: GroupStatus) -> Result<()> {
+    fn install_group(
+        &mut self,
+        group: GroupId,
+        log: OpLog,
+        epochs: Vec<Epoch>,
+        status: GroupStatus,
+    ) -> Result<()> {
         // Gone before the group shows up, so the list never has both.
         let invited = self.store.take_invitation(&group)?.is_some();
         if !self.groups.contains_key(&group) && self.store.load_group(&group)?.is_none() {
-            let mut runtime = GroupRuntime::new(oplog::fold(group, log.checkpoint.as_ref(), &[]), Vec::new(), status);
+            let mut runtime = GroupRuntime::new(
+                oplog::fold(group, log.checkpoint.as_ref(), &[]),
+                Vec::new(),
+                status,
+            );
             runtime.checkpoint = log.checkpoint.clone();
             if let Some(checkpoint) = &log.checkpoint {
                 self.store.set_group_checkpoint(&group, checkpoint)?;
@@ -352,8 +425,14 @@ impl Node {
             }
         };
         // A sync comes from one of our own devices: those are the first peers to try.
-        let own_devices: Vec<[u8; 32]> =
-            self.me()?.profile.devices.entries.iter().map(|entry| *entry.device_id().as_bytes()).collect();
+        let own_devices: Vec<[u8; 32]> = self
+            .me()?
+            .profile
+            .devices
+            .entries
+            .iter()
+            .map(|entry| *entry.device_id().as_bytes())
+            .collect();
         self.pending_fetches.hint_seen(sync.group, own_devices);
         let folded = oplog::fold(sync.group, log.checkpoint.as_ref(), &log.ops);
         if !folded.state.created && log.checkpoint.is_none() {

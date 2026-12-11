@@ -34,7 +34,12 @@ pub struct Cli {
     #[arg(long, global = true, env = "BRUMM_NO_DAEMON")]
     pub no_daemon: bool,
     /// Nostr relays this profile receives offline messages on (default: public relays).
-    #[arg(long = "relay", global = true, env = "BRUMM_RELAYS", value_delimiter = ',')]
+    #[arg(
+        long = "relay",
+        global = true,
+        env = "BRUMM_RELAYS",
+        value_delimiter = ','
+    )]
     pub relays: Vec<String>,
     /// How often undelivered messages are resent (tests).
     #[arg(long, global = true, hide = true, env = "BRUMM_RETRY_INTERVAL", value_parser = parse_duration)]
@@ -181,11 +186,20 @@ pub enum GroupCmd {
         #[arg(long)]
         announcement: bool,
     },
-    Invite { room: String, users: Vec<String> },
+    Invite {
+        room: String,
+        users: Vec<String>,
+    },
     /// Accept a group invitation (by group name or room id).
-    Accept { room: String },
-    Decline { room: String },
-    Leave { room: String },
+    Accept {
+        room: String,
+    },
+    Decline {
+        room: String,
+    },
+    Leave {
+        room: String,
+    },
 }
 
 #[derive(Debug, Args)]

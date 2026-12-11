@@ -57,11 +57,15 @@ impl Remote {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, answer_tx);
-        let mut line = json!({ "jsonrpc": JSONRPC, "id": id, "method": method, "params": params }).to_string();
+        let mut line =
+            json!({ "jsonrpc": JSONRPC, "id": id, "method": method, "params": params }).to_string();
         line.push('\n');
         let written = self.writer.lock().await.write_all(line.as_bytes()).await;
         if let Err(err) = written {
-            self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            self.pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
             return Err(disconnected(err));
         }
         let response = answer.await.map_err(disconnected)?;
@@ -80,7 +84,10 @@ impl Remote {
 }
 
 fn disconnected(err: impl std::fmt::Display) -> RpcError {
-    RpcError::new(code::FAILED, format!("lost the connection to the daemon: {err}"))
+    RpcError::new(
+        code::FAILED,
+        format!("lost the connection to the daemon: {err}"),
+    )
 }
 
 async fn read_loop(
@@ -115,12 +122,20 @@ async fn read_loop(
         let Ok(response) = serde_json::from_value::<Response>(message) else {
             continue;
         };
-        let Some(id) = response.id.as_u64() else { continue };
-        let waiter = pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        let Some(id) = response.id.as_u64() else {
+            continue;
+        };
+        let waiter = pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
         if let Some(waiter) = waiter {
             let _ = waiter.send(response);
         }
     }
     // Dropping the waiters fails their calls.
-    pending.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    pending
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 }

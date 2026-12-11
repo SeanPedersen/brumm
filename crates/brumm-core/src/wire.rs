@@ -245,7 +245,9 @@ pub enum CancelReason {
 /// Append-only (wire compatibility).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallOutcome {
-    Completed { duration_ms: u64 },
+    Completed {
+        duration_ms: u64,
+    },
     /// The caller hung up before anyone answered.
     Cancelled,
     /// Nobody answered in time, or no device of the callee was reachable.
@@ -362,9 +364,15 @@ pub struct ReplyRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
     Text(String),
-    File { name: String, data: Vec<u8> },
+    File {
+        name: String,
+        data: Vec<u8>,
+    },
     /// A text that answers another message. Stored as plain text plus a row in `message_replies`.
-    Reply { text: String, reply_to: ReplyRef },
+    Reply {
+        text: String,
+        reply_to: ReplyRef,
+    },
     /// A voice call log line (SPEC.md §16); the message id is the call id.
     Call(CallOutcome),
 }
@@ -381,16 +389,25 @@ impl Body {
     /// What a quote shows of this message: its first line, or the file name, cut short.
     pub fn snippet(&self) -> String {
         let (line, prefix) = match self {
-            Body::File { name, .. } if crate::voice::is_voice_name(name) => (crate::voice::SNIPPET, ""),
+            Body::File { name, .. } if crate::voice::is_voice_name(name) => {
+                (crate::voice::SNIPPET, "")
+            }
             Body::File { name, .. } => (name.as_str(), FILE_SNIPPET_PREFIX),
             Body::Call(_) => (CALL_SNIPPET, ""),
             other => (
-                other.text().and_then(|text| text.trim().lines().next()).unwrap_or_default(),
+                other
+                    .text()
+                    .and_then(|text| text.trim().lines().next())
+                    .unwrap_or_default(),
                 "",
             ),
         };
         let length = prefix.chars().count() + line.chars().count();
-        let mut snippet: String = prefix.chars().chain(line.chars()).take(MAX_REPLY_SNIPPET_CHARS).collect();
+        let mut snippet: String = prefix
+            .chars()
+            .chain(line.chars())
+            .take(MAX_REPLY_SNIPPET_CHARS)
+            .collect();
         if length > MAX_REPLY_SNIPPET_CHARS {
             snippet.pop();
             snippet.push(TRUNCATION_MARK);

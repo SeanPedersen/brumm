@@ -58,7 +58,9 @@ mod unix {
                 let (stream, _) = self.inner.accept().await?;
                 match stream.peer_cred() {
                     Ok(peer) if peer.uid() == self.owner => return Ok(stream),
-                    Ok(peer) => tracing::warn!(uid = peer.uid(), "refused a connection from another user"),
+                    Ok(peer) => {
+                        tracing::warn!(uid = peer.uid(), "refused a connection from another user")
+                    }
                     Err(err) => tracing::warn!("refused a connection without credentials: {err}"),
                 }
             }
@@ -79,7 +81,9 @@ mod windows {
     use std::{io, path::Path, time::Duration};
 
     use tokio::{
-        net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions},
+        net::windows::named_pipe::{
+            ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+        },
         sync::Mutex,
     };
 

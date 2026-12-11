@@ -46,8 +46,14 @@ pub struct VoiceView {
 pub enum PlayState {
     Idle,
     /// This message is the current one; `progress` is `0..=1`.
-    Playing { progress: f32, position_ms: u64 },
-    Paused { progress: f32, position_ms: u64 },
+    Playing {
+        progress: f32,
+        position_ms: u64,
+    },
+    Paused {
+        progress: f32,
+        position_ms: u64,
+    },
 }
 
 /// What the user did on a voice bubble.
@@ -334,7 +340,12 @@ mod native {
         }
 
         /// The mic button was pressed at `x`.
-        pub(super) fn start_recording(&mut self, conversation: ConversationId, x: f32, call_active: bool) {
+        pub(super) fn start_recording(
+            &mut self,
+            conversation: ConversationId,
+            x: f32,
+            call_active: bool,
+        ) {
             if self.press_latched || self.recording.is_some() {
                 return;
             }
@@ -356,7 +367,11 @@ mod native {
         }
 
         fn track_hold(&mut self, pointer_down: bool, pointer_x: Option<f32>, escape: bool) {
-            let Some(recording) = self.recording.as_mut().filter(|recording| !recording.sending) else {
+            let Some(recording) = self
+                .recording
+                .as_mut()
+                .filter(|recording| !recording.sending)
+            else {
                 return;
             };
             if escape {
@@ -439,7 +454,10 @@ mod native {
             let finished = playback.key;
             self.playback = None;
             if let Some(next) = next_voice_message(state, finished) {
-                let bytes = state.attachments.get(&next).map(|loaded| loaded.bytes.clone());
+                let bytes = state
+                    .attachments
+                    .get(&next)
+                    .map(|loaded| loaded.bytes.clone());
                 self.start(next, 0.0, bytes, commands);
             }
         }
@@ -490,7 +508,10 @@ mod native {
             commands: &mut Vec<Command>,
         ) {
             let key = (conversation, message.id);
-            let current = self.playback.as_mut().filter(|playback| playback.key == key);
+            let current = self
+                .playback
+                .as_mut()
+                .filter(|playback| playback.key == key);
             match (action, current) {
                 (VoiceAction::CycleSpeed, _) => {
                     self.speed = (self.speed + 1) % SPEEDS.len();
@@ -516,7 +537,13 @@ mod native {
         }
 
         /// Plays `key` from `from`; without bytes, loads them and starts when they arrive.
-        fn start(&mut self, key: Key, from: f32, bytes: Option<Arc<[u8]>>, commands: &mut Vec<Command>) {
+        fn start(
+            &mut self,
+            key: Key,
+            from: f32,
+            bytes: Option<Arc<[u8]>>,
+            commands: &mut Vec<Command>,
+        ) {
             self.playback = None;
             let Some(bytes) = bytes else {
                 commands.push(Command::LoadAttachment {

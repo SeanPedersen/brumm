@@ -369,7 +369,16 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
         );
     paint_chips(ui, chips_origin, chip_layout, inputs, &mut actions);
     if let (Some(quote), Some(reply)) = (quote, message.reply.as_ref()) {
-        paint_quote(ui, rect, layout.padding, inputs, quote, reply, outgoing, &mut actions);
+        paint_quote(
+            ui,
+            rect,
+            layout.padding,
+            inputs,
+            quote,
+            reply,
+            outgoing,
+            &mut actions,
+        );
     }
     let plain_click = ui.input(|input| !input.modifiers.command && !input.modifiers.shift);
     let link_clickable = painted.link.is_some() && plain_click && !inputs.selection_mode;
@@ -388,7 +397,11 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
         actions.push(Action::Voice(action));
     }
     // A quick second press on a voice control is not a reaction.
-    if response.double_clicked() && !link_clickable && voice_action.is_none() && !inputs.selection_mode {
+    if response.double_clicked()
+        && !link_clickable
+        && voice_action.is_none()
+        && !inputs.selection_mode
+    {
         actions.push(Action::React(QUICK_REACTIONS[0].to_owned()));
     }
     if response.clicked() && !response.double_clicked() {
@@ -1099,7 +1112,11 @@ struct Quote {
 }
 
 fn one_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, max_width: f32) -> Arc<Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        FontId::proportional(size),
+        color,
+    );
     job.wrap.max_width = max_width;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -1109,14 +1126,34 @@ fn one_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, max_width: f32
 
 fn layout_quote(ui: &egui::Ui, reply: &ReplyView, max_inner_width: f32, outgoing: bool) -> Quote {
     let inner = (max_inner_width - QUOTE_BAR_WIDTH - QUOTE_PAD_X * 2.0).max(1.0);
-    let name_color = if outgoing { theme::TEXT } else { theme::ACCENT_LIGHT };
-    let text_color = if reply.state == ReplyState::Live { theme::TEXT } else { theme::MUTED_TEXT_ON_SELECTED };
+    let name_color = if outgoing {
+        theme::TEXT
+    } else {
+        theme::ACCENT_LIGHT
+    };
+    let text_color = if reply.state == ReplyState::Live {
+        theme::TEXT
+    } else {
+        theme::MUTED_TEXT_ON_SELECTED
+    };
     let (name, text) = match reply.state {
         ReplyState::Deleted => (None, DELETED_QUOTE),
-        _ => (Some(one_line(ui, &reply.author, QUOTE_NAME_SIZE, name_color, inner)), reply.text.as_str()),
+        _ => (
+            Some(one_line(
+                ui,
+                &reply.author,
+                QUOTE_NAME_SIZE,
+                name_color,
+                inner,
+            )),
+            reply.text.as_str(),
+        ),
     };
     let text = one_line(ui, text, QUOTE_TEXT_SIZE, text_color, inner);
-    let widest = name.as_ref().map_or(0.0, |name| name.size().x).max(text.size().x);
+    let widest = name
+        .as_ref()
+        .map_or(0.0, |name| name.size().x)
+        .max(text.size().x);
     Quote {
         name,
         text,
@@ -1141,7 +1178,8 @@ fn paint_quote(
     let fill = Color32::from_white_alpha(QUOTE_FILL_ALPHA);
     ui.painter().rect_filled(rect, QUOTE_BAR_WIDTH, fill);
     let bar = Rect::from_min_size(rect.min, egui::vec2(QUOTE_BAR_WIDTH, rect.height()));
-    ui.painter().rect_filled(bar, QUOTE_BAR_WIDTH / 2.0, bar_color);
+    ui.painter()
+        .rect_filled(bar, QUOTE_BAR_WIDTH / 2.0, bar_color);
     let mut origin = rect.min + egui::vec2(QUOTE_BAR_WIDTH + QUOTE_PAD_X, QUOTE_PAD_Y + 3.0);
     if let Some(name) = quote.name {
         let height = name.size().y;
@@ -1151,10 +1189,16 @@ fn paint_quote(
     ui.painter().galley(origin, quote.text, theme::TEXT);
 
     let jumpable = reply.state == ReplyState::Live && !inputs.selection_mode;
-    let sense = if jumpable { Sense::click() } else { Sense::hover() };
+    let sense = if jumpable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let response = ui.interact(rect, ui.scope_id().with(("quote", inputs.index)), sense);
     if jumpable {
-        response.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+        response
+            .clone()
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
             actions.push(Action::JumpTo(reply.id));
         }
@@ -1470,15 +1514,23 @@ mod tests {
         let quote = ReplyView {
             id: [9; 16],
             author: "Alice".into(),
-            text: "the original text, long enough to be cut off at the edge of the bubble ".repeat(4),
+            text: "the original text, long enough to be cut off at the edge of the bubble "
+                .repeat(4),
             state: ReplyState::Live,
         };
         let (plain, quoted) = (plain_message(None), plain_message(Some(quote)));
         let extra = QUOTE_BLOCK_HEIGHT + QUOTE_GAP;
         let painted_extra = painted_height(&quoted) - painted_height(&plain);
-        assert!((painted_extra - extra).abs() < 0.5, "painted {painted_extra}, block {extra}");
-        let estimated_extra = estimated_height(&quoted, 600.0).0 - estimated_height(&plain, 600.0).0;
-        assert!((estimated_extra - extra).abs() < 0.5, "estimated {estimated_extra}, block {extra}");
+        assert!(
+            (painted_extra - extra).abs() < 0.5,
+            "painted {painted_extra}, block {extra}"
+        );
+        let estimated_extra =
+            estimated_height(&quoted, 600.0).0 - estimated_height(&plain, 600.0).0;
+        assert!(
+            (estimated_extra - extra).abs() < 0.5,
+            "estimated {estimated_extra}, block {extra}"
+        );
     }
 
     fn summary(reactions: &ReactionsView) -> Vec<(String, usize, bool)> {

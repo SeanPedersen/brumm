@@ -13,10 +13,10 @@ use crate::{
     },
     clock::now_ms,
     e2ee::DeviceCrypto,
+    group::OpKind,
     identity::{
         DeviceEntry, Profile, UserIdentity, UserKey, default_device_label, normalize_display_name,
     },
-    group::OpKind,
     invite::Invite,
     mailbox,
     store::StoredIdentity,
@@ -193,12 +193,10 @@ impl Node {
             } => self.create_group(name, announcement, members),
             Command::InviteToGroup { group, users } => self.invite_to_group(group, users),
             Command::AcceptGroupInvitation { group } => self.answer_group_invitation(group, true),
-            Command::DeclineGroupInvitation { group } => {
-                self.answer_group_invitation(group, false)
+            Command::DeclineGroupInvitation { group } => self.answer_group_invitation(group, false),
+            Command::RemoveMember { group, user } => {
+                self.change_group(group, OpKind::Remove { user }).map(drop)
             }
-            Command::RemoveMember { group, user } => self
-                .change_group(group, OpKind::Remove { user })
-                .map(drop),
             Command::SetRole { group, user, admin } => self
                 .change_group(group, OpKind::SetRole { user, admin })
                 .map(drop),
@@ -327,7 +325,12 @@ impl Node {
     }
 
     /// A text that answers `reply_to`, quoting what is stored of it now.
-    fn send_reply(&mut self, conversation: ConversationId, text: String, reply_to: MessageId) -> Result<()> {
+    fn send_reply(
+        &mut self,
+        conversation: ConversationId,
+        text: String,
+        reply_to: MessageId,
+    ) -> Result<()> {
         let me = self.active_me()?.user_key();
         let quote = self
             .store
@@ -352,9 +355,10 @@ impl Node {
             Body::Reply { .. } => self.store.message_view(&conversation, &message.id)?,
             _ => None,
         };
-        self.events.emit(Event::MessageAdded(
-            view.unwrap_or_else(|| message_view(conversation, message, direction, status)),
-        ));
+        self.events
+            .emit(Event::MessageAdded(view.unwrap_or_else(|| {
+                message_view(conversation, message, direction, status)
+            })));
         Ok(())
     }
 

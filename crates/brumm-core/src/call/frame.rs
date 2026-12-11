@@ -12,8 +12,13 @@ const KIND_SILENCE: u8 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaFrame {
     /// An encoded audio frame.
-    Audio { seq: u32, payload: Vec<u8> },
-    Silence { seq: u32 },
+    Audio {
+        seq: u32,
+        payload: Vec<u8>,
+    },
+    Silence {
+        seq: u32,
+    },
 }
 
 impl MediaFrame {

@@ -34,7 +34,10 @@ impl Output {
 
 /// `[room] sender: text` (or the file name) for one message view.
 pub fn message_line(message: &Value, room_name: &str) -> String {
-    let who = match (message["direction"].as_str(), message["sender"]["name"].as_str()) {
+    let who = match (
+        message["direction"].as_str(),
+        message["sender"]["name"].as_str(),
+    ) {
         (Some("out"), _) => "you".to_owned(),
         (_, Some(sender)) => sender.to_owned(),
         _ => room_name.to_owned(),

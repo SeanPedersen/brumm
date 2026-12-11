@@ -17,7 +17,12 @@ use crate::{
 const OWN_NAME: &str = "You";
 
 impl Store {
-    pub fn insert_reply(&self, conversation: &ConversationId, id: &MessageId, reply: &ReplyRef) -> Result<()> {
+    pub fn insert_reply(
+        &self,
+        conversation: &ConversationId,
+        id: &MessageId,
+        reply: &ReplyRef,
+    ) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO message_replies (conversation, id, target_id, author, snippet)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -32,7 +37,11 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn forget_replies(&self, conversation: &ConversationId, id: &MessageId) -> Result<()> {
+    pub(super) fn forget_replies(
+        &self,
+        conversation: &ConversationId,
+        id: &MessageId,
+    ) -> Result<()> {
         self.db.execute(
             "DELETE FROM message_replies WHERE conversation = ?1 AND id = ?2",
             params![conversation.to_stored(), id.as_slice()],
@@ -51,7 +60,11 @@ impl Store {
     }
 
     /// The quote as it was sent, for history sync and own-device repair.
-    pub fn stored_reply(&self, conversation: &ConversationId, id: &MessageId) -> Result<Option<ReplyRef>> {
+    pub fn stored_reply(
+        &self,
+        conversation: &ConversationId,
+        id: &MessageId,
+    ) -> Result<Option<ReplyRef>> {
         Ok(self
             .db
             .query_row(
@@ -69,7 +82,12 @@ impl Store {
     }
 
     /// What a reply to `target` quotes: its author and first line. `None`: no such message here.
-    pub fn quote_of(&self, conversation: &ConversationId, target: &MessageId, me: &UserKey) -> Result<Option<ReplyRef>> {
+    pub fn quote_of(
+        &self,
+        conversation: &ConversationId,
+        target: &MessageId,
+        me: &UserKey,
+    ) -> Result<Option<ReplyRef>> {
         let row = self
             .db
             .query_row(
@@ -116,7 +134,12 @@ impl Store {
         Ok(())
     }
 
-    fn resolve_reply(&self, conversation: &ConversationId, sent: ReplyRef, me: &UserKey) -> Result<ReplyView> {
+    fn resolve_reply(
+        &self,
+        conversation: &ConversationId,
+        sent: ReplyRef,
+        me: &UserKey,
+    ) -> Result<ReplyView> {
         let live = self.quote_of(conversation, &sent.message_id, me)?;
         let deleted = live.is_none() && self.message_deleted(conversation, &sent.message_id)?;
         let (state, shown) = match live {
@@ -127,7 +150,11 @@ impl Store {
         Ok(ReplyView {
             id: shown.message_id,
             author: self.author_name(conversation, &shown.author, me)?,
-            text: if state == ReplyState::Deleted { String::new() } else { shown.snippet },
+            text: if state == ReplyState::Deleted {
+                String::new()
+            } else {
+                shown.snippet
+            },
             state,
         })
     }
@@ -140,7 +167,12 @@ impl Store {
         )?)
     }
 
-    fn author_name(&self, conversation: &ConversationId, author: &UserKey, me: &UserKey) -> Result<String> {
+    fn author_name(
+        &self,
+        conversation: &ConversationId,
+        author: &UserKey,
+        me: &UserKey,
+    ) -> Result<String> {
         if author == me {
             return Ok(OWN_NAME.to_owned());
         }
@@ -159,7 +191,10 @@ impl Store {
     }
 
     fn own_user_key(&self) -> Result<UserKey> {
-        Ok(self.load_identity()?.map(|identity| identity.profile.user_key()).unwrap_or_default())
+        Ok(self
+            .load_identity()?
+            .map(|identity| identity.profile.user_key())
+            .unwrap_or_default())
     }
 }
 
@@ -170,4 +205,3 @@ pub fn rejoin(body: Body, reply: Option<ReplyRef>) -> Body {
         (body, _) => body,
     }
 }
-

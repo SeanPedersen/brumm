@@ -20,7 +20,8 @@ use ed25519_dalek::Signature;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BlobHash, DeviceKeys, GroupId, GroupOp, MAX_GROUP_NAME_CHARS, checkpoint::Checkpoint, epochs::Epoch,
+    BlobHash, DeviceKeys, GroupId, GroupOp, MAX_GROUP_NAME_CHARS, checkpoint::Checkpoint,
+    epochs::Epoch,
 };
 use crate::{
     identity::{Profile, UserKey},
@@ -156,7 +157,9 @@ pub struct ChunkAssembly {
 impl ChunkAssembly {
     pub fn new(set: &ChunkSet) -> Option<Self> {
         // Every part carries at least one byte.
-        let sane = set.log.len <= MAX_FETCHED_LOG_BYTES && set.count > 0 && u64::from(set.count) <= set.log.len;
+        let sane = set.log.len <= MAX_FETCHED_LOG_BYTES
+            && set.count > 0
+            && u64::from(set.count) <= set.log.len;
         sane.then(|| Self {
             log: set.log,
             parts: vec![None; set.count as usize],
@@ -174,7 +177,8 @@ impl ChunkAssembly {
             return None;
         }
         let whole: Vec<u8> = self.parts.iter().flatten().flatten().copied().collect();
-        let complete = whole.len() as u64 == self.log.len && *blake3::hash(&whole).as_bytes() == self.log.blob;
+        let complete =
+            whole.len() as u64 == self.log.len && *blake3::hash(&whole).as_bytes() == self.log.blob;
         if !complete {
             // A forged or stale part: start over, the relays still hold the real ones.
             self.parts.iter_mut().for_each(|part| *part = None);

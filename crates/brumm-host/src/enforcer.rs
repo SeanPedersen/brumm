@@ -23,7 +23,12 @@ pub fn spawn(handle: Handle, policy: &SharedPolicy) -> JoinHandle<()> {
     let mut policy = policy.subscribe();
     tokio::spawn(async move {
         let mut answered = HashSet::new();
-        answer(&handle, &policy.borrow_and_update(), &handle.snapshot().invitations, &mut answered);
+        answer(
+            &handle,
+            &policy.borrow_and_update(),
+            &handle.snapshot().invitations,
+            &mut answered,
+        );
         loop {
             tokio::select! {
                 event = events.recv() => match event {

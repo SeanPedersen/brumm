@@ -10,7 +10,10 @@ use brumm_core::{
     api::{Command, ConversationId},
     wire::{MAX_TEXT_BYTES, MessageId},
 };
-use egui::{Color32, Rect, Sense, Vec2, text::{CCursor, CCursorRange}};
+use egui::{
+    Color32, Rect, Sense, Vec2,
+    text::{CCursor, CCursorRange},
+};
 
 use crate::{
     touch,
@@ -114,12 +117,17 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
         place_caret_at_end(ui.ctx(), input_id, draft);
         ui.memory_mut(|memory| memory.request_focus(input_id));
     }
-    if editing.as_ref().is_some_and(|active| editing::edit_banner(ui, active))
+    if editing
+        .as_ref()
+        .is_some_and(|active| editing::edit_banner(ui, active))
         && let Some(editing) = editing.take()
     {
         editing.cancel(draft);
     }
-    if replying.as_ref().is_some_and(|active| editing::reply_banner(ui, active)) {
+    if replying
+        .as_ref()
+        .is_some_and(|active| editing::reply_banner(ui, active))
+    {
         *replying = None;
     }
 
@@ -142,8 +150,8 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
     let recording = voice
         .as_deref()
         .is_some_and(|voice| voice.is_recording(conversation));
-    let shows_mic = VoiceUi::SUPPORTED
-        && (recording || (draft.trim().is_empty() && editing.is_none()));
+    let shows_mic =
+        VoiceUi::SUPPORTED && (recording || (draft.trim().is_empty() && editing.is_none()));
     let mut send_clicked = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = ATTACH_GAP;
@@ -152,8 +160,9 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
         }
         // Right-to-left: the send button takes its space first, the pill fills the rest. A
         // hand-computed width would overflow and fight the sidebar resize.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            match voice.filter(|_| shows_mic) {
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| match voice.filter(|_| shows_mic) {
                 Some(voice) => {
                     voice.mic_button(ui, conversation, call_active);
                     if recording {
@@ -166,8 +175,8 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
                     send_clicked = send_button(ui, input_id, sendable, editing.is_some());
                     pill(ui, input_id, draft);
                 }
-            }
-        });
+            },
+        );
     });
 
     let submitted = enter_pressed || send_clicked;

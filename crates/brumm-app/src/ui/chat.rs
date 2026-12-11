@@ -1213,10 +1213,9 @@ fn row_stamp(message: &MessageView) -> u64 {
     if message.edited {
         // The label widens the time line, and new text of the same length wraps differently.
         stamp ^= 1u64 << 61;
-        stamp ^= message
-            .text
-            .bytes()
-            .fold(0u64, |hash, byte| (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(0x2545_F491_4F6C_DD1D));
+        stamp ^= message.text.bytes().fold(0u64, |hash, byte| {
+            (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(0x2545_F491_4F6C_DD1D)
+        });
     }
     if message.reactions.mine.is_some() {
         stamp |= 1u64 << 62;
@@ -1356,11 +1355,7 @@ fn sync_row_heights(
 
 /// Follows a width change for rows that were never laid out. Measured rows keep their old height
 /// until they are painted again, so the list geometry does not jump while the window is resized.
-fn reestimate_unmeasured_rows(
-    chat: &mut ChatView,
-    messages: &[MessageView],
-    column_width: f32,
-) {
+fn reestimate_unmeasured_rows(chat: &mut ChatView, messages: &[MessageView], column_width: f32) {
     let mut prev_message: Option<&MessageView> = None;
     for (row, message) in chat.rows.iter_mut().zip(messages) {
         if row.measured {
@@ -1600,9 +1595,10 @@ fn handle_pointer(
             });
     }
     // Touch: moving the finger is scrolling, never a selection gesture.
-    if chat.press.as_ref().is_some_and(|press| {
-        press.touch && (position - press.origin).length() > TOUCH_MOVE_SLOP
-    })
+    if chat
+        .press
+        .as_ref()
+        .is_some_and(|press| press.touch && (position - press.origin).length() > TOUCH_MOVE_SLOP)
     {
         chat.press = None;
     }
@@ -1825,13 +1821,22 @@ const SWIPE_REPLY_DISTANCE: f32 = 64.0;
 const SWIPE_HORIZONTAL_DOMINANCE: f32 = 2.0;
 
 /// Touch: a swipe to the left over a message answers it, like Telegram.
-fn handle_swipe_to_reply(ui: &egui::Ui, chat: &mut ChatView, messages: &[MessageView], slots: &[RowSlot]) {
+fn handle_swipe_to_reply(
+    ui: &egui::Ui,
+    chat: &mut ChatView,
+    messages: &[MessageView],
+    slots: &[RowSlot],
+) {
     if !touch::is_touch_device(ui.ctx()) || chat.is_selecting() {
         chat.swipe = None;
         return;
     }
     let (pressed, released, position) = ui.input(|input| {
-        (input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.interact_pos())
+        (
+            input.pointer.primary_pressed(),
+            input.pointer.primary_released(),
+            input.pointer.interact_pos(),
+        )
     });
     let Some(position) = position else { return };
     if pressed && ui.clip_rect().contains(position) {
@@ -1843,9 +1848,12 @@ fn handle_swipe_to_reply(ui: &egui::Ui, chat: &mut ChatView, messages: &[Message
     if !released {
         return;
     }
-    let Some((index, origin)) = chat.swipe.take() else { return };
+    let Some((index, origin)) = chat.swipe.take() else {
+        return;
+    };
     let moved = position - origin;
-    let swiped = -moved.x >= SWIPE_REPLY_DISTANCE && -moved.x >= moved.y.abs() * SWIPE_HORIZONTAL_DOMINANCE;
+    let swiped =
+        -moved.x >= SWIPE_REPLY_DISTANCE && -moved.x >= moved.y.abs() * SWIPE_HORIZONTAL_DOMINANCE;
     if swiped && let Some(message) = messages.get(index) {
         chat.reply_request = Some(message.id);
         ui.ctx().request_repaint();
@@ -2056,9 +2064,9 @@ mod tests {
         let loads = harness
             .sent
             .iter()
-            .filter(|command| {
-                matches!(command, Command::LoadAttachment { id, .. } if *id == voice_id)
-            })
+            .filter(
+                |command| matches!(command, Command::LoadAttachment { id, .. } if *id == voice_id),
+            )
             .count();
         assert_eq!(loads, 1);
     }
@@ -2084,7 +2092,10 @@ mod tests {
     fn finger_drag_over_messages_scrolls_without_selecting() {
         let mut harness = warmed_up();
         let (start, end) = (harness.center(1), harness.center(3));
-        harness.frame(finger(start, egui::TouchPhase::Start), egui::Modifiers::NONE);
+        harness.frame(
+            finger(start, egui::TouchPhase::Start),
+            egui::Modifiers::NONE,
+        );
         for step in 1..=4 {
             let at = start.lerp(end, step as f32 / 4.0);
             harness.frame(finger(at, egui::TouchPhase::Move), egui::Modifiers::NONE);
@@ -2131,8 +2142,14 @@ mod tests {
         let mut harness = warmed_up();
         let start = harness.center(2);
         let end = start - egui::vec2(SWIPE_REPLY_DISTANCE + 10.0, 0.0);
-        harness.frame(finger(start, egui::TouchPhase::Start), egui::Modifiers::NONE);
-        harness.frame(finger(start.lerp(end, 0.5), egui::TouchPhase::Move), egui::Modifiers::NONE);
+        harness.frame(
+            finger(start, egui::TouchPhase::Start),
+            egui::Modifiers::NONE,
+        );
+        harness.frame(
+            finger(start.lerp(end, 0.5), egui::TouchPhase::Move),
+            egui::Modifiers::NONE,
+        );
         harness.frame(finger(end, egui::TouchPhase::End), egui::Modifiers::NONE);
         assert!(harness.chat.replying.is_some() || harness.chat.reply_request.is_some());
     }

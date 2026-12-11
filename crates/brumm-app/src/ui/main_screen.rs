@@ -7,8 +7,7 @@ use crate::{
     state::AppState,
     ui::{
         ViewState, add_contact, chat, composer, devices, files, group_info, logout, narrow::Mode,
-        new_group, seed_phrase, sidebar, theme,
-        voice::VoiceUi,
+        new_group, seed_phrase, sidebar, theme, voice::VoiceUi,
     },
 };
 
@@ -76,7 +75,9 @@ fn chat_pane(
                     let stale_chat = stale.conversation;
                     stale.cancel(view.drafts.entry(stale_chat).or_default());
                 }
-                view.chat.replying.take_if(|replying| replying.conversation != conversation);
+                view.chat
+                    .replying
+                    .take_if(|replying| replying.conversation != conversation);
                 let draft = view.drafts.entry(conversation).or_default();
                 let back = chat::show(
                     ui,

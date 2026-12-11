@@ -26,7 +26,9 @@ async fn bot_and_app_never_online_together() {
     let start = &env.json(&["--no-daemon", "-p", "bot", "read", "me", "--last", "0"])[0];
     let cursor = start["cursor"].as_u64().unwrap();
     let bot_key = dto::decode_id::<32>(
-        env.json(&["--no-daemon", "-p", "bot", "show"])[0]["identity"]["user"].as_str().unwrap(),
+        env.json(&["--no-daemon", "-p", "bot", "show"])[0]["identity"]["user"]
+            .as_str()
+            .unwrap(),
     )
     .unwrap();
     let app_dir = app.data_dir().to_owned();
@@ -34,22 +36,55 @@ async fn bot_and_app_never_online_together() {
 
     // The app is offline from here on: stdin, exit right after the send, the default wait (Sent).
     let started = Instant::now();
-    let piped = env.run_with_stdin(&["--no-daemon", "-p", "bot", "send", "me", "--wait", "none"], b"build 1 finished\n");
+    let piped = env.run_with_stdin(
+        &["--no-daemon", "-p", "bot", "send", "me", "--wait", "none"],
+        b"build 1 finished\n",
+    );
     assert_ok(&piped, &["send (stdin)"]);
-    assert!(started.elapsed() < QUICK_EXIT, "took {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < QUICK_EXIT,
+        "took {:?}",
+        started.elapsed()
+    );
     let sent = env.json(&["--no-daemon", "-p", "bot", "send", "me", "build 2 finished"]);
     assert_eq!(sent[0]["status"], "sent");
     // Over wire::MAX_TEXT_BYTES (56 KiB): one file, or two parts with --split.
     let long = "line of a long log\n".repeat(3200);
-    env.run_with_stdin(&["--no-daemon", "-p", "bot", "send", "me", "--wait", "none"], long.as_bytes());
-    let split = env.json(&["--no-daemon", "-p", "bot", "send", "me", "--split", "--wait", "none", &long]);
+    env.run_with_stdin(
+        &["--no-daemon", "-p", "bot", "send", "me", "--wait", "none"],
+        long.as_bytes(),
+    );
+    let split = env.json(&[
+        "--no-daemon",
+        "-p",
+        "bot",
+        "send",
+        "me",
+        "--split",
+        "--wait",
+        "none",
+        &long,
+    ]);
     assert_eq!(split.len(), 2);
     let id = dto::encode_id(&[7; 16]);
     for _ in 0..2 {
-        env.ok(&["--no-daemon", "-p", "bot", "send", "me", "--id", &id, "--wait", "none", "only once"]);
+        env.ok(&[
+            "--no-daemon",
+            "-p",
+            "bot",
+            "send",
+            "me",
+            "--id",
+            &id,
+            "--wait",
+            "none",
+            "only once",
+        ]);
     }
 
-    let app = brumm_host::Client::open(app_config(&app_dir, &env.relays)).await.unwrap();
+    let app = brumm_host::Client::open(app_config(&app_dir, &env.relays))
+        .await
+        .unwrap();
     let bot = ConversationId::Direct(bot_key);
     let mut page = wait_for_messages(&app, bot, 6).await;
     // Mailbox letters arrive in any order; the read is in arrival order.
@@ -57,18 +92,36 @@ async fn bot_and_app_never_online_together() {
     let texts: Vec<String> = page.messages.iter().map(|m| m.text.clone()).collect();
     assert_eq!(texts[0], "build 1 finished");
     assert_eq!(texts[1], "build 2 finished");
-    assert_eq!(page.messages[2].attachment.as_ref().unwrap().name, "message.txt");
+    assert_eq!(
+        page.messages[2].attachment.as_ref().unwrap().name,
+        "message.txt"
+    );
     // Each part is a message of its own; the core trims the line break at the cut.
     assert_eq!(format!("{}\n{}", texts[3], texts[4]), long.trim_end());
     assert_eq!(texts[5], "only once");
 
     // The app answers while the bot is offline; the bot picks it up from its cursor later.
-    let reply = app.send(bot, Outgoing::Text("ack".into()), None).await.unwrap();
-    app.wait_status(bot, reply, DeliveryStatus::Sent, PATIENCE).await.unwrap();
+    let reply = app
+        .send(bot, Outgoing::Text("ack".into()), None)
+        .await
+        .unwrap();
+    app.wait_status(bot, reply, DeliveryStatus::Sent, PATIENCE)
+        .await
+        .unwrap();
     app.shutdown().await.unwrap();
     let cursor_arg = cursor.to_string();
     let heard = env.json(&[
-        "--no-daemon", "-p", "bot", "listen", "me", "--since", &cursor_arg, "--count", "1", "--timeout", "40s",
+        "--no-daemon",
+        "-p",
+        "bot",
+        "listen",
+        "me",
+        "--since",
+        &cursor_arg,
+        "--count",
+        "1",
+        "--timeout",
+        "40s",
     ]);
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(heard[0]["message"]["text"], "ack");
@@ -80,7 +133,11 @@ async fn bot_and_app_never_online_together() {
     assert_db_intact(&env.profile_db("bot"));
 }
 
-async fn wait_for_messages(app: &brumm_host::Client, room: ConversationId, count: usize) -> brumm_host::Page {
+async fn wait_for_messages(
+    app: &brumm_host::Client,
+    room: ConversationId,
+    count: usize,
+) -> brumm_host::Page {
     let started = Instant::now();
     loop {
         let page = app.read_since(room, None, None).await.unwrap();
@@ -88,7 +145,11 @@ async fn wait_for_messages(app: &brumm_host::Client, room: ConversationId, count
             assert_eq!(page.messages.len(), count, "{:?}", page.messages);
             return page;
         }
-        assert!(started.elapsed() < PATIENCE, "only {} of {count} arrived", page.messages.len());
+        assert!(
+            started.elapsed() < PATIENCE,
+            "only {} of {count} arrived",
+            page.messages.len()
+        );
         tokio::time::sleep(POLL).await;
     }
 }

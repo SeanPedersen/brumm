@@ -96,9 +96,8 @@ pub fn is_complete(
     checkpoint: Option<&Checkpoint>,
 ) -> bool {
     let ancestry: HashSet<OpHash> = oplog::ancestry(heads, ops);
-    let past_checkpoint = checkpoint.is_none_or(|checkpoint| {
-        checkpoint.heads.iter().all(|head| ancestry.contains(head))
-    });
+    let past_checkpoint = checkpoint
+        .is_none_or(|checkpoint| checkpoint.heads.iter().all(|head| ancestry.contains(head)));
     past_checkpoint && membership.iter().all(|op| ancestry.contains(op))
 }
 
@@ -110,12 +109,7 @@ pub fn choose<'a>(complete: impl IntoIterator<Item = &'a Epoch>) -> Option<&'a E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::group::{
-        OpKind,
-        keys::random_secret,
-        oplog::fold,
-        tests::TestUser,
-    };
+    use crate::group::{OpKind, keys::random_secret, oplog::fold, tests::TestUser};
 
     struct Setup {
         owner: TestUser,
@@ -144,7 +138,12 @@ mod tests {
 
         fn complete(&self, epoch: &Epoch) -> bool {
             let folded = fold(self.group(), None, &self.ops);
-            is_complete(&epoch.heads, &membership_ops(&folded.order), &self.ops, None)
+            is_complete(
+                &epoch.heads,
+                &membership_ops(&folded.order),
+                &self.ops,
+                None,
+            )
         }
     }
 
@@ -155,7 +154,11 @@ mod tests {
         assert!(setup.complete(&root));
 
         let bob = TestUser::new("Bob");
-        let add = setup.owner.op(setup.group(), setup.heads(), bob.add_kind(&setup.group(), 0));
+        let add = setup.owner.op(
+            setup.group(),
+            setup.heads(),
+            bob.add_kind(&setup.group(), 0),
+        );
         let add = setup.push(add);
         assert!(!setup.complete(&root), "the root does not include Bob");
         let child = root.after_add(&add, 2);
@@ -166,12 +169,20 @@ mod tests {
         assert_eq!(root.after_add(&add, 9).secret, child.secret);
 
         // A rename does not touch membership.
-        let rename = setup.owner.op(setup.group(), setup.heads(), OpKind::Rename { name: "K2".into() });
+        let rename = setup.owner.op(
+            setup.group(),
+            setup.heads(),
+            OpKind::Rename { name: "K2".into() },
+        );
         setup.push(rename);
         assert!(setup.complete(&child));
 
         // A kick: no epoch is complete until a rekey for the new heads.
-        let kick = setup.owner.op(setup.group(), setup.heads(), OpKind::Remove { user: bob.key() });
+        let kick = setup.owner.op(
+            setup.group(),
+            setup.heads(),
+            OpKind::Remove { user: bob.key() },
+        );
         setup.push(kick);
         assert!(!setup.complete(&child));
         let rekeyed = Epoch::root(random_secret(), setup.heads(), 3);
@@ -184,17 +195,31 @@ mod tests {
         let root = Epoch::root(random_secret(), setup.heads(), 1);
         let (bob, carol) = (TestUser::new("Bob"), TestUser::new("Carol"));
         let base = setup.heads();
-        let add_bob = setup.push(setup.owner.op(setup.group(), base.clone(), bob.add_kind(&setup.group(), 0)));
-        let add_carol = setup.push(setup.owner.op(setup.group(), base, carol.add_kind(&setup.group(), 0)));
+        let add_bob = setup.push(setup.owner.op(
+            setup.group(),
+            base.clone(),
+            bob.add_kind(&setup.group(), 0),
+        ));
+        let add_carol = setup.push(setup.owner.op(
+            setup.group(),
+            base,
+            carol.add_kind(&setup.group(), 0),
+        ));
         let (with_bob, with_carol) = (root.after_add(&add_bob, 2), root.after_add(&add_carol, 2));
-        assert!(!setup.complete(&with_bob) && !setup.complete(&with_carol), "forked");
+        assert!(
+            !setup.complete(&with_bob) && !setup.complete(&with_carol),
+            "forked"
+        );
 
         let (first, second) = (
             Epoch::root(random_secret(), setup.heads(), 3),
             Epoch::root(random_secret(), setup.heads(), 3),
         );
         let candidates = [&first, &second, &with_bob];
-        let complete: Vec<&Epoch> = candidates.into_iter().filter(|epoch| setup.complete(epoch)).collect();
+        let complete: Vec<&Epoch> = candidates
+            .into_iter()
+            .filter(|epoch| setup.complete(epoch))
+            .collect();
         assert_eq!(complete.len(), 2);
         assert_eq!(choose(complete).unwrap().id, first.id.min(second.id));
     }

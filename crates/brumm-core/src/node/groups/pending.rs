@@ -24,8 +24,8 @@ use crate::{
         BlobHash, GroupId,
         checkpoint::Checkpoint,
         join::{
-            BlobRef, ChunkAssembly, ChunkSet, GroupSync, GroupWelcome, LOG_CHUNK_BYTES, LogChunk, LogPointer,
-            LogSource, MAX_FETCHED_LOG_BYTES, MAX_LOG_SOURCES, OpLog, split_log,
+            BlobRef, ChunkAssembly, ChunkSet, GroupSync, GroupWelcome, LOG_CHUNK_BYTES, LogChunk,
+            LogPointer, LogSource, MAX_FETCHED_LOG_BYTES, MAX_LOG_SOURCES, OpLog, split_log,
         },
         oplog,
     },
@@ -41,7 +41,10 @@ const MAX_CHECKPOINT_MOVES: usize = 2;
 /// A welcome or sync waiting for its op log (stored as is, completed with the log).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in crate::node) enum PendingLog {
-    Welcome { from: UserKey, welcome: GroupWelcome },
+    Welcome {
+        from: UserKey,
+        welcome: GroupWelcome,
+    },
     Sync(GroupSync),
 }
 
@@ -77,7 +80,11 @@ pub(in crate::node) struct PendingFetches {
 }
 
 impl PendingFetches {
-    pub(super) fn hint_seen(&mut self, group: GroupId, devices: impl IntoIterator<Item = [u8; 32]>) {
+    pub(super) fn hint_seen(
+        &mut self,
+        group: GroupId,
+        devices: impl IntoIterator<Item = [u8; 32]>,
+    ) {
         self.seen_hints.entry(group).or_default().extend(devices);
     }
 
@@ -91,7 +98,12 @@ impl Node {
 
     /// The op log for a welcome or sync to `recipients` (devices that must not be named as
     /// sources), whose mailboxes are on `relays`.
-    pub(super) fn log_source(&mut self, group: &GroupId, recipients: &[[u8; 32]], relays: Vec<String>) -> Result<LogSource> {
+    pub(super) fn log_source(
+        &mut self,
+        group: &GroupId,
+        recipients: &[[u8; 32]],
+        relays: Vec<String>,
+    ) -> Result<LogSource> {
         let runtime = self.group(group)?;
         let log = OpLog {
             checkpoint: runtime.checkpoint.clone(),
@@ -122,7 +134,12 @@ impl Node {
         let chunks = match mailbox {
             Some(mailbox) if encoded.len() <= self.group_timing.nostr_log_bytes => {
                 self.group_posting += 1;
-                Some(post_log_chunks(mailbox, &encoded, relays, self.outcomes_tx.clone()))
+                Some(post_log_chunks(
+                    mailbox,
+                    &encoded,
+                    relays,
+                    self.outcomes_tx.clone(),
+                ))
             }
             _ => None,
         };
@@ -138,7 +155,8 @@ impl Node {
     /// Keeps a welcome or sync until its log is here, and starts getting it.
     pub(super) fn wait_for_log(&mut self, pending: PendingLog) -> Result<()> {
         let group = pending.group();
-        self.store.save_pending_log(&group, &wire::encode(&pending), now_ms())?;
+        self.store
+            .save_pending_log(&group, &wire::encode(&pending), now_ms())?;
         self.pending_fetches.last_try_ms.remove(&group);
         self.emit_invitations()?;
         self.update_group_tags()?;
@@ -150,7 +168,12 @@ impl Node {
         let interval = self.group_timing.catch_up_interval.as_millis() as u64;
         let now = now_ms();
         for (group, _) in self.store.pending_logs()? {
-            let last = self.pending_fetches.last_try_ms.get(&group).copied().unwrap_or(0);
+            let last = self
+                .pending_fetches
+                .last_try_ms
+                .get(&group)
+                .copied()
+                .unwrap_or(0);
             if now.saturating_sub(last) >= interval {
                 self.fetch_pending_log(&group)?;
             }
@@ -233,7 +256,9 @@ impl Node {
             let Some(assembly) = ChunkAssembly::new(&set) else {
                 return Ok(());
             };
-            self.pending_fetches.assemblies.insert(chunk.log, (group, assembly));
+            self.pending_fetches
+                .assemblies
+                .insert(chunk.log, (group, assembly));
         }
         let (group, assembly) = self
             .pending_fetches
@@ -275,7 +300,10 @@ impl Node {
             let Ok(pending) = wire::decode::<PendingLog>(&bytes) else {
                 continue;
             };
-            if let Some(set) = pending.pointer().and_then(|pointer| pointer.chunks.as_ref()) {
+            if let Some(set) = pending
+                .pointer()
+                .and_then(|pointer| pointer.chunks.as_ref())
+            {
                 tags.push(mailbox::group_tag_keys(&set.tag_seed));
                 since = since.min(set.posted_at_secs);
             }
@@ -291,7 +319,9 @@ impl Node {
         let me = self.me()?.user_key();
         let folded = oplog::fold(group, log.checkpoint.as_ref(), &log.ops);
         let admits = match &pending {
-            PendingLog::Welcome { from, .. } => folded.state.is_admin(from) && folded.state.is_member(&me),
+            PendingLog::Welcome { from, .. } => {
+                folded.state.is_admin(from) && folded.state.is_member(&me)
+            }
             PendingLog::Sync(_) => folded.state.created || log.checkpoint.is_some(),
         };
         if !admits {
@@ -299,7 +329,9 @@ impl Node {
             return Ok(());
         }
         self.store.delete_pending_log(&group)?;
-        self.pending_fetches.assemblies.retain(|_, (pending_group, _)| *pending_group != group);
+        self.pending_fetches
+            .assemblies
+            .retain(|_, (pending_group, _)| *pending_group != group);
         self.pending_fetches.last_try_ms.remove(&group);
         let accepted = match pending {
             PendingLog::Welcome { from, mut welcome } => {
@@ -341,9 +373,15 @@ fn post_log_chunks(
     n0_future::task::spawn(async move {
         let tag = mailbox::group_tag_keys(&tag_seed);
         for chunk in chunks {
-            if let Err(err) = mailbox.post_group(&tag, &wire::encode(&chunk), &relays).await {
+            if let Err(err) = mailbox
+                .post_group(&tag, &wire::encode(&chunk), &relays)
+                .await
+            {
                 // An incomplete set is useless, and each further try waits for the relays again.
-                tracing::info!(?err, "log chunks not posted; the newcomer fetches from members");
+                tracing::info!(
+                    ?err,
+                    "log chunks not posted; the newcomer fetches from members"
+                );
                 break;
             }
         }
@@ -373,14 +411,21 @@ async fn fetch_log(
                 checkpoint: checkpoint.map(|blob| blob.blob),
                 skip: ops.len() as u32,
             });
-            let Reply::GroupLogOps { checkpoint: theirs, ops: page, more } = transport.request(source, &request).await?
+            let Reply::GroupLogOps {
+                checkpoint: theirs,
+                ops: page,
+                more,
+            } = transport.request(source, &request).await?
             else {
                 bail!("member refused the op log");
             };
             if theirs.map(|blob| blob.blob) != checkpoint.map(|blob| blob.blob) {
                 break Some(theirs);
             }
-            bytes += page.iter().map(|op| wire::encode(op).len() as u64).sum::<u64>();
+            bytes += page
+                .iter()
+                .map(|op| wire::encode(op).len() as u64)
+                .sum::<u64>();
             if bytes > MAX_FETCHED_LOG_BYTES {
                 bail!("op log too large");
             }
@@ -391,7 +436,12 @@ async fn fetch_log(
             }
         };
         match moved {
-            None => return Ok(OpLog { checkpoint: fetched, ops }),
+            None => {
+                return Ok(OpLog {
+                    checkpoint: fetched,
+                    ops,
+                });
+            }
             // The member checkpointed (or never saw ours): go on from theirs.
             Some(Some(theirs)) => checkpoint = Some(theirs),
             Some(None) => bail!("member has no checkpoint"),

@@ -126,8 +126,12 @@ fn resolve_user(profile: &InUse, user: &str) -> Result<UserKey, RpcError> {
     }
     let snapshot = profile.handle.snapshot();
     match dto::resolve_in(&snapshot, user).map_err(room_error)? {
-        ConversationId::Direct(key) if snapshot.contacts.iter().any(|c| c.user_key == key) => Ok(key),
-        _ => Err(RpcError::invalid_params(format!("{user:?} is not a contact"))),
+        ConversationId::Direct(key) if snapshot.contacts.iter().any(|c| c.user_key == key) => {
+            Ok(key)
+        }
+        _ => Err(RpcError::invalid_params(format!(
+            "{user:?} is not a contact"
+        ))),
     }
 }
 
@@ -224,14 +228,24 @@ async fn invite_accept(session: &Session, params: AcceptParams) -> Result<Value,
 
 async fn contacts_list(session: &Session, params: ProfileParams) -> Result<Value, RpcError> {
     let profile = open(session, &params.profile).await?;
-    let contacts: Vec<Contact> = profile.handle.snapshot().contacts.iter().map(Contact::from).collect();
+    let contacts: Vec<Contact> = profile
+        .handle
+        .snapshot()
+        .contacts
+        .iter()
+        .map(Contact::from)
+        .collect();
     Ok(json!({ "contacts": contacts }))
 }
 
 async fn rooms_list(session: &Session, params: ProfileParams) -> Result<Value, RpcError> {
     let profile = open(session, &params.profile).await?;
     let snapshot = profile.handle.snapshot();
-    let rooms: Vec<Room> = dto::rooms(snapshot.profile.as_ref(), &snapshot.contacts, &snapshot.groups);
+    let rooms: Vec<Room> = dto::rooms(
+        snapshot.profile.as_ref(),
+        &snapshot.contacts,
+        &snapshot.groups,
+    );
     Ok(json!({ "rooms": rooms }))
 }
 
@@ -278,18 +292,24 @@ struct SendParams {
 }
 
 async fn outgoing(params: &mut SendParams) -> Result<Outgoing, RpcError> {
-    let given = [params.text.is_some(), params.file.is_some(), params.path.is_some()];
+    let given = [
+        params.text.is_some(),
+        params.file.is_some(),
+        params.path.is_some(),
+    ];
     if given.iter().filter(|given| **given).count() != 1 {
-        return Err(RpcError::invalid_params("give exactly one of text, file or path"));
+        return Err(RpcError::invalid_params(
+            "give exactly one of text, file or path",
+        ));
     }
     if let Some(text) = params.text.take() {
         return Ok(Outgoing::Text(text));
     }
     let (name, data) = match (params.file.take(), params.path.take()) {
         (Some(file), _) => {
-            let data = BASE64
-                .decode(file.data.as_bytes())
-                .map_err(|err| RpcError::invalid_params(format!("file data is not base64: {err}")))?;
+            let data = BASE64.decode(file.data.as_bytes()).map_err(|err| {
+                RpcError::invalid_params(format!("file data is not base64: {err}"))
+            })?;
             (file.name, data)
         }
         (None, Some(path)) => {
@@ -298,9 +318,9 @@ async fn outgoing(params: &mut SendParams) -> Result<Outgoing, RpcError> {
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| RpcError::invalid_params("the path has no file name"))?
                 .to_owned();
-            let data = tokio::fs::read(&path)
-                .await
-                .map_err(|err| RpcError::invalid_params(format!("read {}: {err}", path.display())))?;
+            let data = tokio::fs::read(&path).await.map_err(|err| {
+                RpcError::invalid_params(format!("read {}: {err}", path.display()))
+            })?;
             (name, data)
         }
         (None, None) => unreachable!("checked above"),
@@ -332,7 +352,9 @@ async fn message_send(session: &Session, mut params: SendParams) -> Result<Value
         WaitFor::Sent => Some(DeliveryStatus::Sent),
         WaitFor::Delivered => Some(DeliveryStatus::Delivered),
     };
-    let timeout = params.timeout_ms.map_or(DEFAULT_WAIT, Duration::from_millis);
+    let timeout = params
+        .timeout_ms
+        .map_or(DEFAULT_WAIT, Duration::from_millis);
     let status = wait_or_current(&profile, conversation, id, target, timeout).await?;
     Ok(json!({ "id": dto::encode_id(&id), "room": dto::room_id(&conversation), "status": status }))
 }
@@ -398,7 +420,9 @@ async fn message_wait(session: &Session, params: WaitParams) -> Result<Value, Rp
         WaitFor::Sent => Some(DeliveryStatus::Sent),
         WaitFor::Delivered => Some(DeliveryStatus::Delivered),
     };
-    let timeout = params.timeout_ms.map_or(DEFAULT_WAIT, Duration::from_millis);
+    let timeout = params
+        .timeout_ms
+        .map_or(DEFAULT_WAIT, Duration::from_millis);
     let status = wait_or_current(&profile, conversation, id, target, timeout).await?;
     Ok(json!({ "status": status }))
 }
@@ -520,7 +544,9 @@ struct GroupInviteParams {
 fn group_of(profile: &InUse, room: &str) -> Result<brumm_core::api::GroupId, RpcError> {
     match resolve(profile, room)? {
         ConversationId::Group(group) => Ok(group),
-        ConversationId::Direct(_) => Err(RpcError::invalid_params(format!("{room:?} is not a group"))),
+        ConversationId::Direct(_) => {
+            Err(RpcError::invalid_params(format!("{room:?} is not a group")))
+        }
     }
 }
 
@@ -540,7 +566,11 @@ async fn group_invite(session: &Session, params: GroupInviteParams) -> Result<Va
 }
 
 /// Accepting or declining by the group's room id (`g:…`, from `invitations.list`) or name.
-async fn group_answer(session: &Session, params: RoomParams, accept: bool) -> Result<Value, RpcError> {
+async fn group_answer(
+    session: &Session,
+    params: RoomParams,
+    accept: bool,
+) -> Result<Value, RpcError> {
     let profile = open_identity(session, &params.profile).await?;
     let invitations = profile.handle.snapshot().invitations;
     let group = match dto::parse_room_id(params.room.trim()) {
@@ -553,7 +583,12 @@ async fn group_answer(session: &Session, params: RoomParams, accept: bool) -> Re
                 .collect();
             match named.as_slice() {
                 [invitation] => invitation.group,
-                [] => return Err(RpcError::not_found(format!("no invitation to {:?}", params.room))),
+                [] => {
+                    return Err(RpcError::not_found(format!(
+                        "no invitation to {:?}",
+                        params.room
+                    )));
+                }
                 _ => {
                     return Err(RpcError::new(
                         code::AMBIGUOUS,
@@ -575,7 +610,10 @@ async fn group_answer(session: &Session, params: RoomParams, accept: bool) -> Re
 async fn group_leave(session: &Session, params: RoomParams) -> Result<Value, RpcError> {
     let profile = open_identity(session, &params.profile).await?;
     let group = group_of(&profile, &params.room)?;
-    profile.handle.execute(Command::LeaveGroup { group }).await?;
+    profile
+        .handle
+        .execute(Command::LeaveGroup { group })
+        .await?;
     Ok(json!({}))
 }
 

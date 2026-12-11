@@ -66,7 +66,10 @@ pub fn is_allowed(policy: &Policy, inviter: &UserKey, contacts: &[ContactView]) 
             .is_some_and(|first| first.user_key == *inviter);
     }
     let inviter = encode_id(inviter);
-    policy.allow.iter().any(|allowed| allowed.trim().eq_ignore_ascii_case(&inviter))
+    policy
+        .allow
+        .iter()
+        .any(|allowed| allowed.trim().eq_ignore_ascii_case(&inviter))
 }
 
 pub fn decide(policy: &Policy, inviter: &UserKey, contacts: &[ContactView]) -> Decision {

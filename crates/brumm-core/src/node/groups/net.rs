@@ -17,7 +17,10 @@ use anyhow::Result;
 use iroh::EndpointId;
 use rand::seq::SliceRandom;
 
-use super::{DeviceKey, GroupRuntime, LOG_SERVE_WINDOW_MS, RATE_LIMIT_MESSAGES, RATE_LIMIT_WINDOW_MS, device_endpoint};
+use super::{
+    DeviceKey, GroupRuntime, LOG_SERVE_WINDOW_MS, RATE_LIMIT_MESSAGES, RATE_LIMIT_WINDOW_MS,
+    device_endpoint,
+};
 use crate::{
     api::{DeliveryStatus, Event},
     clock::now_ms,
@@ -65,11 +68,17 @@ pub(in crate::node) enum GossipKind {
 pub(in crate::node) enum BlobPurpose {
     Avatar,
     /// A group file message waiting in the log.
-    File { unit: [u8; 32] },
+    File {
+        unit: [u8; 32],
+    },
     /// Our slot of a large rekey.
-    Slot { unit: [u8; 32] },
+    Slot {
+        unit: [u8; 32],
+    },
     /// A whole large rekey blob, kept to serve other members' slots (desktop only).
-    Replica { unit: [u8; 32] },
+    Replica {
+        unit: [u8; 32],
+    },
 }
 
 impl BlobPurpose {
@@ -104,13 +113,19 @@ impl GroupRuntime {
     /// Up to `count` member devices to talk to: `prefer`'s devices first, then the most recently
     /// seen, plus a share never seen (or long gone) so that devices nobody heard of yet are found.
     /// In a big group most devices are offline; picking at random rarely reaches the online ones.
-    pub(super) fn pick_peers(&self, own: &DeviceKey, count: usize, prefer: Option<crate::identity::UserKey>) -> Vec<[u8; 32]> {
+    pub(super) fn pick_peers(
+        &self,
+        own: &DeviceKey,
+        count: usize,
+        prefer: Option<crate::identity::UserKey>,
+    ) -> Vec<[u8; 32]> {
         let (preferred, others): (Vec<[u8; 32]>, Vec<[u8; 32]>) = self
             .peer_devices(own)
             .into_iter()
             .partition(|device| prefer.is_some() && self.devices.get(device) == prefer.as_ref());
-        let (mut seen, unseen): (Vec<[u8; 32]>, Vec<[u8; 32]>) =
-            others.into_iter().partition(|device| self.seen.contains_key(device));
+        let (mut seen, unseen): (Vec<[u8; 32]>, Vec<[u8; 32]>) = others
+            .into_iter()
+            .partition(|device| self.seen.contains_key(device));
         seen.sort_by_key(|device| std::cmp::Reverse(self.seen.get(device).copied()));
         choose_peers(preferred, &seen, &unseen, count)
     }
@@ -237,7 +252,8 @@ impl Node {
         anyhow::ensure!(bytes.len() <= MAX_WIRE_BYTES, "too large for the group");
         let id = GroupWire::id(&bytes);
         let now = now_ms();
-        self.store.log_insert(group, &id, unit.sent_at_ms(), &bytes, now)?;
+        self.store
+            .log_insert(group, &id, unit.sent_at_ms(), &bytes, now)?;
         self.store.log_mark_processed(group, &id)?;
         self.group_tags.insert(id, (tag_seed, track));
         self.send_unit(group, id, bytes)
@@ -273,7 +289,11 @@ impl Node {
                     Err(err) => tracing::info!(?err, "group letter not posted"),
                 }
             }
-            let _ = outcomes.send(Outcome::GroupPublished { group, id, delivered });
+            let _ = outcomes.send(Outcome::GroupPublished {
+                group,
+                id,
+                delivered,
+            });
         });
         Ok(())
     }
@@ -298,7 +318,8 @@ impl Node {
         };
         if let Some(message) = track {
             let conversation = Self::conversation_of(&group);
-            self.store.set_status(&conversation, &message, DeliveryStatus::Sent)?;
+            self.store
+                .set_status(&conversation, &message, DeliveryStatus::Sent)?;
             self.events.emit(Event::MessageStatusChanged {
                 conversation,
                 id: message,
@@ -333,7 +354,11 @@ impl Node {
     }
 
     /// A unit from gossip, catch-up or a letter: verify, store once, process.
-    pub(in crate::node) fn receive_group_unit(&mut self, bytes: Vec<u8>, source: UnitSource) -> Result<()> {
+    pub(in crate::node) fn receive_group_unit(
+        &mut self,
+        bytes: Vec<u8>,
+        source: UnitSource,
+    ) -> Result<()> {
         if bytes.len() > MAX_WIRE_BYTES {
             return Ok(());
         }
@@ -341,7 +366,11 @@ impl Node {
             return Ok(());
         };
         let group = unit.group();
-        if !self.store.load_group(&group)?.is_some_and(|stored| stored.status == crate::api::GroupStatus::Active) {
+        if !self
+            .store
+            .load_group(&group)?
+            .is_some_and(|stored| stored.status == crate::api::GroupStatus::Active)
+        {
             return Ok(());
         }
         let author = unit.author_device();
@@ -351,14 +380,21 @@ impl Node {
             tracing::debug!("dropping a group unit from a non-member device");
             return Ok(());
         }
-        let sent_at = if source == UnitSource::Gossip { now } else { unit.sent_at_ms() };
+        let sent_at = if source == UnitSource::Gossip {
+            now
+        } else {
+            unit.sent_at_ms()
+        };
         runtime.note_seen(&author, sent_at);
         if source == UnitSource::Gossip && !runtime.within_rate(&author, now) {
             tracing::info!("group sender over its rate limit");
             return Ok(());
         }
         let id = GroupWire::id(&bytes);
-        if !self.store.log_insert(&group, &id, unit.sent_at_ms(), &bytes, now)? {
+        if !self
+            .store
+            .log_insert(&group, &id, unit.sent_at_ms(), &bytes, now)?
+        {
             return Ok(());
         }
         if self.process_unit(&group, &id, &unit)? {
@@ -413,7 +449,10 @@ impl Node {
         let Some(sender) = runtime.sender.clone() else {
             return Ok(());
         };
-        if runtime.neighbors > 0 || runtime.seen.is_empty() || now.saturating_sub(runtime.last_join_peers_ms) < interval {
+        if runtime.neighbors > 0
+            || runtime.seen.is_empty()
+            || now.saturating_sub(runtime.last_join_peers_ms) < interval
+        {
             return Ok(());
         }
         runtime.last_join_peers_ms = now;
@@ -466,7 +505,8 @@ impl Node {
         let outcomes = self.outcomes_tx.clone();
         let group = *group;
         n0_future::task::spawn(async move {
-            let mut have: std::collections::HashSet<ItemId> = items.iter().map(|item| item.id).collect();
+            let mut have: std::collections::HashSet<ItemId> =
+                items.iter().map(|item| item.id).collect();
             for peer in peers {
                 match catch_up_with(&transport, peer, group, since_ms, &items, &mut have).await {
                     Ok(units) if !units.is_empty() => {
@@ -481,7 +521,11 @@ impl Node {
         Ok(())
     }
 
-    pub(in crate::node) fn finish_catch_up(&mut self, group: GroupId, units: Vec<Vec<u8>>) -> Result<()> {
+    pub(in crate::node) fn finish_catch_up(
+        &mut self,
+        group: GroupId,
+        units: Vec<Vec<u8>>,
+    ) -> Result<()> {
         let mut sorted: Vec<(u64, Vec<u8>)> = units
             .into_iter()
             .filter_map(|bytes| {
@@ -507,7 +551,11 @@ impl Node {
     }
 
     /// Serves a member device's catch-up from our log (not in the browser).
-    pub(in crate::node) fn serve_group_log(&mut self, from: EndpointId, request: GroupLogRequest) -> Result<Reply> {
+    pub(in crate::node) fn serve_group_log(
+        &mut self,
+        from: EndpointId,
+        request: GroupLogRequest,
+    ) -> Result<Reply> {
         let refused = Reply::Rejected(crate::wire::RejectReason::UnknownSender);
         if cfg!(target_family = "wasm") {
             return Ok(refused);
@@ -521,13 +569,22 @@ impl Node {
             .store
             .load_group(&group)?
             .is_some_and(|stored| stored.status == crate::api::GroupStatus::Active);
-        if !active || self.group(&group)?.member_of_device(from.as_bytes()).is_none() {
+        if !active
+            || self
+                .group(&group)?
+                .member_of_device(from.as_bytes())
+                .is_none()
+        {
             return Ok(refused);
         }
         self.group(&group)?.note_seen(from.as_bytes(), now_ms());
         match request {
-            GroupLogRequest::Ops { checkpoint, skip, .. } => self.serve_ops(&group, checkpoint, skip),
-            GroupLogRequest::Reconcile { since_ms, ranges, .. } => {
+            GroupLogRequest::Ops {
+                checkpoint, skip, ..
+            } => self.serve_ops(&group, checkpoint, skip),
+            GroupLogRequest::Reconcile {
+                since_ms, ranges, ..
+            } => {
                 let since = since_ms.max(now_ms().saturating_sub(LOG_SERVE_WINDOW_MS));
                 let items = self.store.log_items(&group, since)?;
                 let step = sync::respond(&items, &ranges);
@@ -539,7 +596,10 @@ impl Node {
             GroupLogRequest::Fetch { ids, .. } => {
                 let mut units = Vec::new();
                 let mut bytes = 0;
-                for unit in self.store.log_get(&group, &ids[..ids.len().min(FETCH_BATCH)])? {
+                for unit in self
+                    .store
+                    .log_get(&group, &ids[..ids.len().min(FETCH_BATCH)])?
+                {
                     bytes += unit.len();
                     if bytes > MAX_FETCH_REPLY_BYTES {
                         break;
@@ -576,7 +636,11 @@ impl Node {
             }
             ops.push(op.clone());
         }
-        Ok(Reply::GroupLogOps { checkpoint: ours, ops, more })
+        Ok(Reply::GroupLogOps {
+            checkpoint: ours,
+            ops,
+            more,
+        })
     }
 
     // ── blobs ───────────────────────────────────────────────────────────────
@@ -677,11 +741,16 @@ impl Node {
     }
 
     /// Serves part of a blob to a member device of one of our groups.
-    pub(in crate::node) fn serve_blob(&mut self, from: EndpointId, hash: [u8; 32], offset: u64, len: u64) -> Result<Reply> {
-        let known = self
-            .groups
-            .values()
-            .any(|runtime| runtime.is_active() && runtime.member_of_device(from.as_bytes()).is_some());
+    pub(in crate::node) fn serve_blob(
+        &mut self,
+        from: EndpointId,
+        hash: [u8; 32],
+        offset: u64,
+        len: u64,
+    ) -> Result<Reply> {
+        let known = self.groups.values().any(|runtime| {
+            runtime.is_active() && runtime.member_of_device(from.as_bytes()).is_some()
+        });
         if !known {
             return Ok(Reply::Rejected(crate::wire::RejectReason::UnknownSender));
         }
@@ -738,7 +807,11 @@ pub(super) async fn fetch_chunks(
         let want = (len - data.len() as u64).min(chunk_bytes);
         let mut piece = None;
         for source in sources {
-            let frame = Frame::BlobGet { hash, offset: at, len: want };
+            let frame = Frame::BlobGet {
+                hash,
+                offset: at,
+                len: want,
+            };
             match transport.request(*source, &frame).await {
                 Ok(Reply::Blob(Some(bytes))) if !bytes.is_empty() => {
                     piece = Some(bytes);
@@ -761,10 +834,19 @@ pub(super) async fn fetch_chunks(
 
 /// `preferred` first, then mostly `seen` (newest first) with one in [`EXPLORE_SHARE`] slots
 /// from `unseen`; whichever runs short leaves its slots to the other.
-fn choose_peers(preferred: Vec<[u8; 32]>, seen: &[[u8; 32]], unseen: &[[u8; 32]], count: usize) -> Vec<[u8; 32]> {
+fn choose_peers(
+    preferred: Vec<[u8; 32]>,
+    seen: &[[u8; 32]],
+    unseen: &[[u8; 32]],
+    count: usize,
+) -> Vec<[u8; 32]> {
     let mut picked: Vec<[u8; 32]> = preferred.into_iter().take(count).collect();
     let room = count - picked.len();
-    let explore = if unseen.is_empty() { 0 } else { room.div_ceil(EXPLORE_SHARE) };
+    let explore = if unseen.is_empty() {
+        0
+    } else {
+        room.div_ceil(EXPLORE_SHARE)
+    };
     let recent = room - explore;
     picked.extend(seen.iter().take(recent));
     picked.extend(unseen.iter().take(count - picked.len()));
@@ -787,8 +869,16 @@ async fn catch_up_with(
         if ranges.is_empty() {
             break;
         }
-        let request = Frame::GroupLog(GroupLogRequest::Reconcile { group, since_ms, ranges });
-        let Reply::GroupLogRanges { ranges: reply, you_lack } = transport.request(peer, &request).await? else {
+        let request = Frame::GroupLog(GroupLogRequest::Reconcile {
+            group,
+            since_ms,
+            ranges,
+        });
+        let Reply::GroupLogRanges {
+            ranges: reply,
+            you_lack,
+        } = transport.request(peer, &request).await?
+        else {
             anyhow::bail!("peer refused the catch-up");
         };
         lacking.extend(you_lack);
@@ -802,7 +892,10 @@ async fn catch_up_with(
     lacking.retain(|id| have.insert(*id));
     let mut units = Vec::new();
     for batch in lacking.chunks(FETCH_BATCH) {
-        let request = Frame::GroupLog(GroupLogRequest::Fetch { group, ids: batch.to_vec() });
+        let request = Frame::GroupLog(GroupLogRequest::Fetch {
+            group,
+            ids: batch.to_vec(),
+        });
         if let Reply::GroupLogItems(found) = transport.request(peer, &request).await? {
             units.extend(found);
         }

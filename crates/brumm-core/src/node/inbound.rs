@@ -61,6 +61,9 @@ impl Node {
     pub(super) fn receive_letter(&mut self, letter: MailboxDelivery) -> Result<()> {
         self.store.advance_mailbox_since(letter.posted_at_secs)?;
         let processed = self.receive_sealed(letter.from, &letter.sealed)?;
+        if matches!(processed.reply, Reply::Ack { .. }) {
+            self.own_device_posted(&letter.from, letter.posted_at_secs)?;
+        }
         match processed.reply {
             Reply::Ack { id } if processed.wants_receipt => {
                 self.enqueue_receipt(&letter.from, vec![id])

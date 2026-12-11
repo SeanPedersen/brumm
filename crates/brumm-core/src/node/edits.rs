@@ -32,7 +32,11 @@ impl Node {
         // Notes are delivered to our other devices; with none, there is nobody to wait for.
         let nobody_to_wait_for = is_notes && self.own_other_devices().is_empty();
         let envelope: EnvelopeId = rand::random();
-        self.announce_edit(&conversation, &edit, (!nobody_to_wait_for).then_some(envelope))?;
+        self.announce_edit(
+            &conversation,
+            &edit,
+            (!nobody_to_wait_for).then_some(envelope),
+        )?;
         let sync = Payload::EditSync {
             contact,
             edit: edit.clone(),

@@ -13,7 +13,10 @@ use crate::{
     group::{
         DeviceKey, DeviceKeys, GroupId, OpHash,
         epochs::{self, Epoch},
-        keys::{self, EpochId, MIN_REKEY_INTERVAL_MS, Rekey, SLOT_BYTES, open_slot, random_secret, slot_range},
+        keys::{
+            self, EpochId, MIN_REKEY_INTERVAL_MS, Rekey, SLOT_BYTES, open_slot, random_secret,
+            slot_range,
+        },
         message::{GroupWire, KeyGrant, KeyRequest},
         oplog::{self, Change, GroupState},
     },
@@ -42,7 +45,12 @@ impl GroupRuntime {
         self.epochs
             .values()
             .filter(|epoch| {
-                epochs::is_complete(&epoch.heads, &membership, &self.ops, self.checkpoint.as_ref())
+                epochs::is_complete(
+                    &epoch.heads,
+                    &membership,
+                    &self.ops,
+                    self.checkpoint.as_ref(),
+                )
             })
             .collect()
     }
@@ -77,20 +85,26 @@ impl GroupRuntime {
 
     /// Whether `user` may read `epoch`: it was made after the user's latest `Add`.
     fn entitled(&self, user: &UserKey, epoch: &Epoch) -> bool {
-        let joined = self.folded.order.iter().rev().find(|folded| match &folded.change {
-            Some(Change::Added(added)) => added == user,
-            Some(Change::Created) => folded.author == *user,
-            _ => false,
-        });
+        let joined = self
+            .folded
+            .order
+            .iter()
+            .rev()
+            .find(|folded| match &folded.change {
+                Some(Change::Added(added)) => added == user,
+                Some(Change::Created) => folded.author == *user,
+                _ => false,
+            });
         let ancestry = oplog::ancestry(&epoch.heads, &self.ops);
         match joined {
             Some(folded) => ancestry.contains(&folded.hash),
             // Joined before the checkpoint: any epoch past it.
-            None => self.state().is_member(user)
-                && self
-                    .checkpoint
-                    .as_ref()
-                    .is_some_and(|checkpoint| checkpoint.heads.iter().all(|head| ancestry.contains(head))),
+            None => {
+                self.state().is_member(user)
+                    && self.checkpoint.as_ref().is_some_and(|checkpoint| {
+                        checkpoint.heads.iter().all(|head| ancestry.contains(head))
+                    })
+            }
         }
     }
 }
@@ -166,7 +180,11 @@ impl Node {
 
     /// Manual heal (rate limited per device).
     pub(in crate::node) fn refresh_group_keys(&mut self, group: &GroupId) -> Result<()> {
-        let last = self.store.load_group(group)?.context("unknown group")?.last_rekey_ms;
+        let last = self
+            .store
+            .load_group(group)?
+            .context("unknown group")?
+            .last_rekey_ms;
         if now_ms().saturating_sub(last) < MIN_REKEY_INTERVAL_MS {
             bail!("the group key was replaced moments ago");
         }
@@ -237,9 +255,18 @@ impl Node {
         for (user, member) in &state.members {
             let current: HashSet<DeviceKey> = self
                 .device_list_of(user, &state)?
-                .map(|list| list.entries.iter().map(|entry| *entry.device_id().as_bytes()).collect())
+                .map(|list| {
+                    list.entries
+                        .iter()
+                        .map(|entry| *entry.device_id().as_bytes())
+                        .collect()
+                })
                 .unwrap_or_default();
-            let in_op: HashSet<DeviceKey> = member.device_keys.iter().map(|keys| keys.device_id).collect();
+            let in_op: HashSet<DeviceKey> = member
+                .device_keys
+                .iter()
+                .map(|keys| keys.device_id)
+                .collect();
             for keys in &member.device_keys {
                 op_keys.push(keys.clone());
                 if !current.contains(&keys.device_id) {
@@ -253,7 +280,9 @@ impl Node {
             for keys in learned {
                 if current.contains(&keys.device_id)
                     && !in_op.contains(&keys.device_id)
-                    && !extra.iter().any(|known: &DeviceKeys| known.device_id == keys.device_id)
+                    && !extra
+                        .iter()
+                        .any(|known: &DeviceKeys| known.device_id == keys.device_id)
                 {
                     extra.push(keys);
                 }
@@ -269,7 +298,12 @@ impl Node {
 
     /// Stores a rekey and opens our slot (fetching it when the blob is not inline).
     /// `Ok(false)`: not usable yet (ops or the slot still missing).
-    pub(super) fn receive_rekey(&mut self, group: &GroupId, rekey: &Rekey, unit: &[u8; 32]) -> Result<bool> {
+    pub(super) fn receive_rekey(
+        &mut self,
+        group: &GroupId,
+        rekey: &Rekey,
+        unit: &[u8; 32],
+    ) -> Result<bool> {
         self.store.insert_rekey(rekey)?;
         let device_secret = self.device_secret()?;
         let own: DeviceKey = *self.me()?.device_id.as_bytes();
@@ -299,19 +333,25 @@ impl Node {
             Some(slots) => slots.get(range.clone()).map(<[u8]>::to_vec),
             None => match fetched {
                 Some(slot) => Some(slot),
-                None => self
-                    .store
-                    .blob_range(&rekey.blob, range.start as u64, SLOT_BYTES as u64)?,
+                None => {
+                    self.store
+                        .blob_range(&rekey.blob, range.start as u64, SLOT_BYTES as u64)?
+                }
             },
         };
         let Some(slot) = slot.filter(|slot| slot.len() == SLOT_BYTES) else {
             // Desktops keep the whole blob and serve slots from it, so 30k slot fetches spread
             // over the group instead of all hitting the device that rekeyed.
-            let replicate = REPLICATES_REKEY_BLOBS && !self.group(group)?.slot_only.contains(&rekey.blob);
+            let replicate =
+                REPLICATES_REKEY_BLOBS && !self.group(group)?.slot_only.contains(&rekey.blob);
             let (offset, len, purpose) = if replicate {
                 (0, rekey.blob_len, BlobPurpose::Replica { unit: *unit })
             } else {
-                (range.start as u64, SLOT_BYTES as u64, BlobPurpose::Slot { unit: *unit })
+                (
+                    range.start as u64,
+                    SLOT_BYTES as u64,
+                    BlobPurpose::Slot { unit: *unit },
+                )
             };
             self.fetch_blob(group, rekey.blob, offset, len, None, purpose)?;
             return Ok(false);
@@ -322,7 +362,10 @@ impl Node {
         };
         self.group_slots.remove(&(*group, rekey.blob));
         self.store.set_rekey_opened(group, &rekey.epoch)?;
-        self.install_epoch(group, Epoch::root(secret, rekey.membership.clone(), now_ms()))?;
+        self.install_epoch(
+            group,
+            Epoch::root(secret, rekey.membership.clone(), now_ms()),
+        )?;
         Ok(true)
     }
 
@@ -381,13 +424,18 @@ impl Node {
         }
         let keys = match self.store.device_keys(&request.device)? {
             Some(keys) => Some(keys),
-            None => self.group(group)?.state().members.get(user).and_then(|member| {
-                member
-                    .device_keys
-                    .iter()
-                    .find(|keys| keys.device_id == request.device)
-                    .cloned()
-            }),
+            None => self
+                .group(group)?
+                .state()
+                .members
+                .get(user)
+                .and_then(|member| {
+                    member
+                        .device_keys
+                        .iter()
+                        .find(|keys| keys.device_id == request.device)
+                        .cloned()
+                }),
         };
         let runtime = self.group(group)?;
         let Some(epoch) = runtime.epochs.get(&request.epoch) else {
@@ -426,7 +474,11 @@ impl Node {
                 None => user.and_then(|user| {
                     self.groups.get(group).and_then(|runtime| {
                         runtime.state().members.get(&user).and_then(|member| {
-                            member.device_keys.iter().find(|keys| keys.device_id == device).cloned()
+                            member
+                                .device_keys
+                                .iter()
+                                .find(|keys| keys.device_id == device)
+                                .cloned()
                         })
                     })
                 }),

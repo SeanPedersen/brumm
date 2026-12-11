@@ -99,7 +99,9 @@ impl Env {
     }
 
     pub fn profile_db(&self, profile: &str) -> PathBuf {
-        paths::profile_dir(&self.root, profile).unwrap().join("brumm.db")
+        paths::profile_dir(&self.root, profile)
+            .unwrap()
+            .join("brumm.db")
     }
 
     /// Starts the daemon (or finds it) and connects.
@@ -109,7 +111,9 @@ impl Env {
     }
 
     pub async fn connect(&self) -> Remote {
-        Remote::connect(&self.socket()).await.expect("connect to the daemon")
+        Remote::connect(&self.socket())
+            .await
+            .expect("connect to the daemon")
     }
 
     pub fn stop_daemon(&self) {
@@ -121,9 +125,12 @@ impl Env {
 
     /// The "app": an in-process core on its own data dir, mailbox on `relays`.
     pub async fn app(&self, name: &str) -> Client {
-        Client::open(app_config(&self.root.join(format!("app-{name}")), &self.relays))
-            .await
-            .unwrap()
+        Client::open(app_config(
+            &self.root.join(format!("app-{name}")),
+            &self.relays,
+        ))
+        .await
+        .unwrap()
     }
 }
 
@@ -179,7 +186,9 @@ pub fn assert_db_intact(db: &Path) {
         .unwrap();
     assert_eq!(report, vec!["ok".to_owned()], "{}", db.display());
     let foreign: i64 = connection
-        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(foreign, 0);
 }
@@ -202,7 +211,9 @@ pub async fn call(remote: &Remote, profile: &str, method: &str, mut params: Valu
 
 /// In-memory Nostr relay; keep the handle alive for the test.
 pub async fn local_relay() -> (nostr_sdk::prelude::MockRelay, Vec<String>) {
-    let relay = nostr_sdk::prelude::MockRelay::run().await.expect("start local relay");
+    let relay = nostr_sdk::prelude::MockRelay::run()
+        .await
+        .expect("start local relay");
     let url = relay.url().await.to_string();
     (relay, vec![url])
 }

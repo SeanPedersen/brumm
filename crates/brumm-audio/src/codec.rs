@@ -82,7 +82,10 @@ impl FrameEncoder {
 
     /// Samples the decoder outputs before the first real one (Ogg Opus pre-skip).
     pub fn lookahead(&mut self) -> Result<u16> {
-        let samples = self.encoder.get_lookahead().context("read the encoder lookahead")?;
+        let samples = self
+            .encoder
+            .get_lookahead()
+            .context("read the encoder lookahead")?;
         Ok(u16::try_from(samples).unwrap_or(0))
     }
 

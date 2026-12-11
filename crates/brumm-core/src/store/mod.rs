@@ -5,6 +5,7 @@
 
 mod edits;
 mod groups;
+mod presence;
 mod replies;
 
 use std::path::Path;
@@ -30,13 +31,13 @@ use crate::{
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
 /// tables, [`groups::GROUP_SCHEMA`]; v11 adds `group_pending_logs` and
 /// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`; v15 keeps only the manifest in the history sync row, see
-/// [`upgrade_history_sync`]).
+/// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -116,6 +117,10 @@ CREATE TABLE IF NOT EXISTS image_previews (
 CREATE TABLE IF NOT EXISTS seen_ciphertexts (
     hash        BLOB PRIMARY KEY,
     envelope_id BLOB NOT NULL,
+    seen_at_ms  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_seen (
+    device_id   BLOB PRIMARY KEY,
     seen_at_ms  INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS message_replies (
@@ -932,7 +937,11 @@ impl Store {
     }
 
     /// The author of a group message (`None`: unknown message or not a group message).
-    pub fn message_sender(&self, conversation: &ConversationId, id: &MessageId) -> Result<Option<UserKey>> {
+    pub fn message_sender(
+        &self,
+        conversation: &ConversationId,
+        id: &MessageId,
+    ) -> Result<Option<UserKey>> {
         let sender: Option<Option<Vec<u8>>> = self
             .db
             .query_row(
@@ -945,7 +954,11 @@ impl Store {
     }
 
     /// A message view (with sender and reactions) for one stored message.
-    pub fn message_view(&self, conversation: &ConversationId, id: &MessageId) -> Result<Option<MessageView>> {
+    pub fn message_view(
+        &self,
+        conversation: &ConversationId,
+        id: &MessageId,
+    ) -> Result<Option<MessageView>> {
         let mut view = self
             .db
             .query_row(
@@ -1060,7 +1073,12 @@ impl Store {
         let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt.query_map(
             params![conversation.to_stored(), after as i64, fetch],
-            |row| Ok((message_from_row(row)?, row.get::<_, i64>(SEQ_COLUMN_INDEX)? as u64)),
+            |row| {
+                Ok((
+                    message_from_row(row)?,
+                    row.get::<_, i64>(SEQ_COLUMN_INDEX)? as u64,
+                ))
+            },
         )?;
         let mut numbered: Vec<(MessageView, u64)> = rows.collect::<Result<_, _>>()?;
         let has_newer = limit.is_some_and(|limit| numbered.len() > limit as usize);
@@ -1080,7 +1098,11 @@ impl Store {
 
     /// The `limit` messages that arrived last, in arrival order, and the cursor after the newest
     /// (0 for an empty conversation): reading on from it returns only later arrivals.
-    pub fn conversation_tail(&self, conversation: &ConversationId, limit: u32) -> Result<NewerPage> {
+    pub fn conversation_tail(
+        &self,
+        conversation: &ConversationId,
+        limit: u32,
+    ) -> Result<NewerPage> {
         let sql = format!(
             "SELECT conversation, id, direction, {}, sent_at_ms, status, {SENDER_COLUMNS}, {MESSAGE_SEQ_COLUMN}
              FROM messages WHERE conversation = ?1 ORDER BY {MESSAGE_SEQ_COLUMN} DESC LIMIT ?2",
@@ -1088,7 +1110,10 @@ impl Store {
         );
         let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![conversation.to_stored(), i64::from(limit)], |row| {
-            Ok((message_from_row(row)?, row.get::<_, i64>(SEQ_COLUMN_INDEX)? as u64))
+            Ok((
+                message_from_row(row)?,
+                row.get::<_, i64>(SEQ_COLUMN_INDEX)? as u64,
+            ))
         })?;
         let mut numbered: Vec<(MessageView, u64)> = rows.collect::<Result<_, _>>()?;
         numbered.reverse();
@@ -1107,7 +1132,11 @@ impl Store {
         })
     }
 
-    fn attach_reactions(&self, conversation: &ConversationId, messages: &mut [MessageView]) -> Result<()> {
+    fn attach_reactions(
+        &self,
+        conversation: &ConversationId,
+        messages: &mut [MessageView],
+    ) -> Result<()> {
         let mut reactions = match conversation {
             ConversationId::Direct(_) => self.conversation_reactions(conversation)?,
             ConversationId::Group(_) => self.group_reactions(conversation)?,
@@ -2313,7 +2342,9 @@ mod tests {
         // Tables added after v8 do not exist in a v8 database.
         let mut v8 = SCHEMA.to_owned();
         for table in ["message_replies", "pending_edits"] {
-            let start = v8.find(&format!("CREATE TABLE IF NOT EXISTS {table} (")).expect("table in schema");
+            let start = v8
+                .find(&format!("CREATE TABLE IF NOT EXISTS {table} ("))
+                .expect("table in schema");
             let end = start + v8[start..].find(");\n").expect("end of table") + 3;
             v8.replace_range(start..end, "");
         }

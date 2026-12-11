@@ -280,7 +280,9 @@ impl Mailbox {
         let filter = Filter::new()
             .kind(Kind::GiftWrap)
             .pubkeys(publics)
-            .since(Timestamp::from(since_secs.saturating_sub(SINCE_MARGIN_SECS)));
+            .since(Timestamp::from(
+                since_secs.saturating_sub(SINCE_MARGIN_SECS),
+            ));
         self.client
             .subscribe(filter)
             .with_id(id)
@@ -389,14 +391,24 @@ fn seal_payload(recipient: PublicKey, payload: &[u8]) -> Result<Vec<Event>> {
     })?;
     parts
         .iter()
-        .map(|part| seal_event(recipient, format!("{PART_PREFIX}{}", BASE64.encode(&wire::encode(part)))))
+        .map(|part| {
+            seal_event(
+                recipient,
+                format!("{PART_PREFIX}{}", BASE64.encode(&wire::encode(part))),
+            )
+        })
         .collect()
 }
 
 /// A gift wrap of `plaintext` to `recipient`, signed by a fresh key.
 fn seal_event(recipient: PublicKey, plaintext: String) -> Result<Event> {
     let ephemeral = Keys::generate();
-    let content = nip44::encrypt(ephemeral.secret_key(), &recipient, plaintext, nip44::Version::V2)?;
+    let content = nip44::encrypt(
+        ephemeral.secret_key(),
+        &recipient,
+        plaintext,
+        nip44::Version::V2,
+    )?;
     let expires = Timestamp::now() + LETTER_TTL;
     Ok(EventBuilder::new(Kind::GiftWrap, content)
         .tags([Tag::public_key(recipient), Tag::expiration(expires)])
@@ -477,10 +489,18 @@ mod tests {
         };
 
         assert!(!event.content.contains("olm-ciphertext"));
-        assert_ne!(event.pubkey.to_bytes(), to.inbox_key, "signed by an ephemeral key");
-        let opened = open_letter(&inbox_keys(&device_secret), event, &mut Assembler::default())
-            .unwrap()
-            .expect("whole letter");
+        assert_ne!(
+            event.pubkey.to_bytes(),
+            to.inbox_key,
+            "signed by an ephemeral key"
+        );
+        let opened = open_letter(
+            &inbox_keys(&device_secret),
+            event,
+            &mut Assembler::default(),
+        )
+        .unwrap()
+        .expect("whole letter");
         assert_eq!((opened.from, opened.sealed), (sender, sealed));
         assert!(open_letter(&inbox_keys(&[8; 32]), event, &mut Assembler::default()).is_err());
     }
@@ -500,8 +520,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(events.len(), 5);
-        let signers: std::collections::HashSet<_> = events.iter().map(|event| event.pubkey).collect();
-        assert_eq!(signers.len(), events.len(), "every part has its own signing key");
+        let signers: std::collections::HashSet<_> =
+            events.iter().map(|event| event.pubkey).collect();
+        assert_eq!(
+            signers.len(),
+            events.len(),
+            "every part has its own signing key"
+        );
         events.rotate_left(2);
         let inbox = inbox_keys(&device_secret);
         let mut assembler = Assembler::default();
@@ -512,7 +537,10 @@ mod tests {
             }
         }
         let [delivery] = opened.as_slice() else {
-            panic!("exactly one letter after the last part, got {}", opened.len());
+            panic!(
+                "exactly one letter after the last part, got {}",
+                opened.len()
+            );
         };
         assert_eq!((delivery.from, &delivery.sealed), (sender, &large));
     }
@@ -529,7 +557,10 @@ mod tests {
             };
             for event in seal_letter(&to, letter).unwrap() {
                 let size = event.as_json().len();
-                assert!(size <= STRICT_RELAY_EVENT_BYTES, "{len}: event of {size} bytes");
+                assert!(
+                    size <= STRICT_RELAY_EVENT_BYTES,
+                    "{len}: event of {size} bytes"
+                );
             }
         }
     }

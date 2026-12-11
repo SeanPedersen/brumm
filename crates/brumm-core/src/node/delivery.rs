@@ -334,12 +334,16 @@ impl Node {
             return Ok(());
         };
         #[cfg(not(target_family = "wasm"))]
-        let alert = entry.label.eq_ignore_ascii_case("ios").then(|| {
-            self.mailbox_alert(&device, &envelope_id, &entry.mailbox.inbox_key)
-                .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))
-                .ok()
-                .flatten()
-        }).flatten();
+        let alert = entry
+            .label
+            .eq_ignore_ascii_case("ios")
+            .then(|| {
+                self.mailbox_alert(&device, &envelope_id, &entry.mailbox.inbox_key)
+                    .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
         if !self.mailboxing.insert((device, envelope_id)) {
             return Ok(());
         }
@@ -385,7 +389,10 @@ impl Node {
         let Some(conversation) = self.store.outbox_chat(&device, &envelope_id)? else {
             return Ok(());
         };
-        let Some(message) = self.store.message_of_envelope(&conversation, &envelope_id)? else {
+        let Some(message) = self
+            .store
+            .message_of_envelope(&conversation, &envelope_id)?
+        else {
             return Ok(());
         };
         if self.store.message_status(&conversation, &message)? == Some(DeliveryStatus::Pending) {
@@ -413,7 +420,10 @@ impl Node {
         };
         // The original message, or the message whose edit this envelope carries (an edit in
         // flight takes over the ticks from the original envelope).
-        let Some(message) = self.store.message_of_envelope(&conversation, &envelope_id)? else {
+        let Some(message) = self
+            .store
+            .message_of_envelope(&conversation, &envelope_id)?
+        else {
             return Ok(());
         };
         // Delivered to any device of the contact wins over a failure on another device.

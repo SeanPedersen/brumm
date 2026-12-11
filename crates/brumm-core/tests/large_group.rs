@@ -11,15 +11,13 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use brumm_core::node::GroupTiming;
 use brumm_core::{
     api::{Command, GroupId},
-    group::{
-        DeviceKeys, GroupOp, OpKind, keys::device_keypair, oplog, sign_consent,
-    },
+    group::{DeviceKeys, GroupOp, OpKind, keys::device_keypair, oplog, sign_consent},
     identity::{DeviceEntry, Profile, UserIdentity},
     mailbox, wire,
 };
-use brumm_core::node::GroupTiming;
 use common::{Stopped, TestNode};
 use iroh::SecretKey;
 use rusqlite::params;
@@ -53,7 +51,11 @@ fn synthetic_member(group: GroupId, at_ms: u64, index: usize) -> Joiner {
         display_name: format!("Member {index}"),
         devices: identity.sign_device_list(1, vec![entry]),
     };
-    let device_keys = vec![DeviceKeys::sign(&device_secret, device_keypair(&device_secret).1, at_ms)];
+    let device_keys = vec![DeviceKeys::sign(
+        &device_secret,
+        device_keypair(&device_secret).1,
+        at_ms,
+    )];
     let consent = sign_consent(&identity, &group, 0);
     Joiner {
         member,
@@ -72,11 +74,16 @@ fn synthetic_members(group: GroupId, at_ms: u64) -> Vec<Joiner> {
                 scope.spawn(move || {
                     let first = thread * per_thread;
                     let last = (first + per_thread).min(SYNTHETIC_MEMBERS);
-                    (first..last).map(|index| synthetic_member(group, at_ms, index)).collect::<Vec<_>>()
+                    (first..last)
+                        .map(|index| synthetic_member(group, at_ms, index))
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
-        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
     })
 }
 
@@ -146,7 +153,12 @@ async fn a_thousand_member_group_with_a_few_online() {
     // Restart: 1001 members, a checkpoint and a rekey for ~1000 devices become due.
     let mut alice = alice_offline.start();
     alice.ready().await;
-    alice.wait_sql("SELECT count(*) FROM groups WHERE checkpoint IS NOT NULL", 1).await;
+    alice
+        .wait_sql(
+            "SELECT count(*) FROM groups WHERE checkpoint IS NOT NULL",
+            1,
+        )
+        .await;
     alice.wait_sql("SELECT count(*) FROM blobs", 2).await;
     step("owner restart: checkpoint + rekey blobs", &mut clock);
     let checkpoint_bytes = alice.sql_number("SELECT length(checkpoint) FROM groups") as u64;
@@ -155,7 +167,10 @@ async fn a_thousand_member_group_with_a_few_online() {
         checkpoint_bytes / 1024,
         alice.sql_number("SELECT min(length(data)) FROM blobs") / 1024
     );
-    assert!(checkpoint_bytes > 2 * BLOB_CHUNK_BYTES, "the checkpoint must take several pieces");
+    assert!(
+        checkpoint_bytes > 2 * BLOB_CHUNK_BYTES,
+        "the checkpoint must take several pieces"
+    );
 
     // Three real members join by pointer (log far above the Nostr chunk limit).
     alice.send(Command::InviteToGroup {
@@ -177,17 +192,24 @@ async fn a_thousand_member_group_with_a_few_online() {
     }
     bob.send_group_text(group, "hi from bob").await;
     for node in [&mut alice, &mut carol, &mut dave] {
-        node.wait_group_texts(group, &["hello thousand", "hi from bob"]).await;
+        node.wait_group_texts(group, &["hello thousand", "hi from bob"])
+            .await;
     }
     step("live chat among the online four", &mut clock);
 
     // A kick: a rekey for ~1000 devices as a blob; the others fetch their slot or the blob.
-    alice.send(Command::RemoveMember { group, user: dave_key });
+    alice.send(Command::RemoveMember {
+        group,
+        user: dave_key,
+    });
     bob.group_members(group, real - 1).await;
     alice.wait_sql("SELECT count(*) FROM group_rekeys", 2).await;
     alice.send_group_text(group, "dave is out").await;
-    bob.wait_group_texts(group, &["hello thousand", "hi from bob", "dave is out"]).await;
-    carol.wait_group_texts(group, &["hello thousand", "hi from bob", "dave is out"]).await;
+    bob.wait_group_texts(group, &["hello thousand", "hi from bob", "dave is out"])
+        .await;
+    carol
+        .wait_group_texts(group, &["hello thousand", "hi from bob", "dave is out"])
+        .await;
     // Dave is still online, but the new epoch was never sealed for him.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let dave_sees = common::texts(&dave.group_messages(group).await);
@@ -199,13 +221,33 @@ async fn a_thousand_member_group_with_a_few_online() {
     for text in ["one", "two", "three"] {
         alice.send_group_text(group, text).await;
     }
-    bob.wait_group_texts(group, &["hello thousand", "hi from bob", "dave is out", "one", "two", "three"])
-        .await;
+    bob.wait_group_texts(
+        group,
+        &[
+            "hello thousand",
+            "hi from bob",
+            "dave is out",
+            "one",
+            "two",
+            "three",
+        ],
+    )
+    .await;
     let _alice_offline = alice.stop().await;
     let mut carol = carol_offline.start();
     carol.ready().await;
     carol
-        .wait_group_texts(group, &["hello thousand", "hi from bob", "dave is out", "one", "two", "three"])
+        .wait_group_texts(
+            group,
+            &[
+                "hello thousand",
+                "hi from bob",
+                "dave is out",
+                "one",
+                "two",
+                "three",
+            ],
+        )
         .await;
     step("catch-up from the one online member", &mut clock);
 }

@@ -56,9 +56,14 @@ pub async fn run(cx: &Context<'_>, command: Cmd) -> Result<(), RpcError> {
                 None => read_stdin().map_err(RpcError::from)?,
             };
             let result = cx
-                .call("identity.restore", json!({ "name": name, "phrase": phrase.trim() }))
+                .call(
+                    "identity.restore",
+                    json!({ "name": name, "phrase": phrase.trim() }),
+                )
                 .await?;
-            cx.out.emit(&result, |r| format!("restored {}", str_field(&r["identity"], "name")));
+            cx.out.emit(&result, |r| {
+                format!("restored {}", str_field(&r["identity"], "name"))
+            });
         }
         Cmd::Show => {
             let result = cx.call("identity.show", json!({})).await?;
@@ -68,7 +73,11 @@ pub async fn run(cx: &Context<'_>, command: Cmd) -> Result<(), RpcError> {
                     "{} ({}){}\nuser {}",
                     identity["name"].as_str().unwrap_or_default(),
                     identity["fingerprint"].as_str().unwrap_or_default(),
-                    if r["locked"].as_bool() == Some(true) { ", locked" } else { "" },
+                    if r["locked"].as_bool() == Some(true) {
+                        ", locked"
+                    } else {
+                        ""
+                    },
                     identity["user"].as_str().unwrap_or_default(),
                 ),
             });
@@ -79,7 +88,9 @@ pub async fn run(cx: &Context<'_>, command: Cmd) -> Result<(), RpcError> {
             timeout,
         } => invite(cx, no_qr, no_wait, timeout).await?,
         Cmd::Accept { link, lock } => {
-            let result = cx.call("invite.accept", json!({ "link": link, "lock": lock })).await?;
+            let result = cx
+                .call("invite.accept", json!({ "link": link, "lock": lock }))
+                .await?;
             cx.out.emit(&result, |r| {
                 format!(
                     "added {}{}",
@@ -92,7 +103,12 @@ pub async fn run(cx: &Context<'_>, command: Cmd) -> Result<(), RpcError> {
             let result = cx.call("contacts.list", json!({})).await?;
             cx.out.emit(&result, |r| {
                 lines(&r["contacts"], |c| {
-                    format!("{}  {}  {}", str_field(c, "name"), str_field(c, "fingerprint"), str_field(c, "room"))
+                    format!(
+                        "{}  {}  {}",
+                        str_field(c, "name"),
+                        str_field(c, "fingerprint"),
+                        str_field(c, "room")
+                    )
                 })
             });
         }
@@ -100,7 +116,12 @@ pub async fn run(cx: &Context<'_>, command: Cmd) -> Result<(), RpcError> {
             let result = cx.call("rooms.list", json!({})).await?;
             cx.out.emit(&result, |r| {
                 lines(&r["rooms"], |room| {
-                    format!("{:<6} {}  {}", str_field(room, "kind"), str_field(room, "name"), str_field(room, "id"))
+                    format!(
+                        "{:<6} {}  {}",
+                        str_field(room, "kind"),
+                        str_field(room, "name"),
+                        str_field(room, "id")
+                    )
                 })
             });
         }
@@ -121,7 +142,11 @@ pub async fn run(cx: &Context<'_>, command: Cmd) -> Result<(), RpcError> {
         }
         Cmd::Profiles => {
             let result = cx.transport.call("profiles.list", json!({})).await?;
-            cx.out.emit(&result, |r| lines(&r["profiles"], |p| p.as_str().unwrap_or_default().to_owned()));
+            cx.out.emit(&result, |r| {
+                lines(&r["profiles"], |p| {
+                    p.as_str().unwrap_or_default().to_owned()
+                })
+            });
         }
         Cmd::Send(args) => send(cx, args).await?,
         Cmd::Read {
@@ -131,11 +156,16 @@ pub async fn run(cx: &Context<'_>, command: Cmd) -> Result<(), RpcError> {
             last,
         } => {
             let page = cx
-                .call("messages.read", json!({ "room": room, "since": since, "limit": limit, "last": last }))
+                .call(
+                    "messages.read",
+                    json!({ "room": room, "since": since, "limit": limit, "last": last }),
+                )
                 .await?;
             let names = room_names(cx).await?;
             cx.out.emit(&page, |p| {
-                let name = names.get(str_field(p, "room")).map_or(room.as_str(), String::as_str);
+                let name = names
+                    .get(str_field(p, "room"))
+                    .map_or(room.as_str(), String::as_str);
                 lines(&p["messages"], |m| message_line(m, name))
             });
             if !cx.out.json {
@@ -185,11 +215,21 @@ async fn room_names(cx: &Context<'_>) -> Result<HashMap<String, String>, RpcErro
         .as_array()
         .into_iter()
         .flatten()
-        .map(|room| (str_field(room, "id").to_owned(), str_field(room, "name").to_owned()))
+        .map(|room| {
+            (
+                str_field(room, "id").to_owned(),
+                str_field(room, "name").to_owned(),
+            )
+        })
         .collect())
 }
 
-async fn invite(cx: &Context<'_>, no_qr: bool, no_wait: bool, timeout: Duration) -> Result<(), RpcError> {
+async fn invite(
+    cx: &Context<'_>,
+    no_qr: bool,
+    no_wait: bool,
+    timeout: Duration,
+) -> Result<(), RpcError> {
     // Subscribed first, so the new contact cannot slip in between.
     if !no_wait {
         cx.call("subscribe", json!({})).await?;
@@ -197,7 +237,8 @@ async fn invite(cx: &Context<'_>, no_qr: bool, no_wait: bool, timeout: Duration)
     let result = cx.call("invite.create", json!({})).await?;
     let link = str_field(&result, "link").to_owned();
     cx.out.emit(&result, |_| link.clone());
-    if !cx.out.json && !no_qr
+    if !cx.out.json
+        && !no_qr
         && let Some(qr) = output::qr(&link)
     {
         cx.out.note(&qr);
@@ -206,19 +247,26 @@ async fn invite(cx: &Context<'_>, no_qr: bool, no_wait: bool, timeout: Duration)
         return Ok(());
     }
     if !cx.out.json {
-        cx.out.note("waiting for the invite to be used (Ctrl+C to stop)…");
+        cx.out
+            .note("waiting for the invite to be used (Ctrl+C to stop)…");
     }
     let contact = tokio::time::timeout(timeout, async {
         while let Some(event) = cx.transport.next_event().await {
             let notice = &event["event"];
-            if str_field(notice, "type") == "room" && str_field(&notice["room"], "kind") == "direct" {
+            if str_field(notice, "type") == "room" && str_field(&notice["room"], "kind") == "direct"
+            {
                 return Some(notice["room"].clone());
             }
         }
         None
     })
     .await
-    .map_err(|_| RpcError::new(crate::protocol::code::TIMEOUT, "nobody used the invite in time"))?
+    .map_err(|_| {
+        RpcError::new(
+            crate::protocol::code::TIMEOUT,
+            "nobody used the invite in time",
+        )
+    })?
     .ok_or_else(|| RpcError::failed("the connection ended"))?;
     cx.out.emit(&json!({ "contact": contact }), |r| {
         format!("paired with {}", str_field(&r["contact"], "name"))
@@ -241,19 +289,27 @@ async fn send(cx: &Context<'_>, args: SendArgs) -> Result<(), RpcError> {
         let text = match args.text.as_slice() {
             [] | [_] if args.text.first().is_none_or(|text| text == "-") => {
                 if std::io::stdin().is_terminal() {
-                    return Err(RpcError::invalid_params("nothing to send: give a text or pipe it in"));
+                    return Err(RpcError::invalid_params(
+                        "nothing to send: give a text or pipe it in",
+                    ));
                 }
                 read_stdin().map_err(RpcError::from)?
             }
             words => words.join(" "),
         };
         if text.trim().is_empty() {
-            return Err(RpcError::invalid_params("nothing to send: the text is empty"));
+            return Err(RpcError::invalid_params(
+                "nothing to send: the text is empty",
+            ));
         }
         if text.len() <= MAX_TEXT_BYTES {
             bodies.push(json!({ "text": text }));
         } else if args.split {
-            bodies.extend(split_text(&text, MAX_TEXT_BYTES).into_iter().map(|part| json!({ "text": part })));
+            bodies.extend(
+                split_text(&text, MAX_TEXT_BYTES)
+                    .into_iter()
+                    .map(|part| json!({ "text": part })),
+            );
         } else {
             if !cx.out.json {
                 cx.out.note(&format!(
@@ -279,7 +335,9 @@ async fn send(cx: &Context<'_>, args: SendArgs) -> Result<(), RpcError> {
             params["id"] = json!(brumm_host::dto::encode_id(&part));
         }
         let result = cx.call("message.send", params).await?;
-        cx.out.emit(&result, |r| format!("{} {}", str_field(r, "status"), str_field(r, "id")));
+        cx.out.emit(&result, |r| {
+            format!("{} {}", str_field(r, "status"), str_field(r, "id"))
+        });
     }
     Ok(())
 }
@@ -305,10 +363,16 @@ async fn listen(cx: &Context<'_>, args: ListenArgs) -> Result<(), RpcError> {
         };
         let page = cx.call("messages.read", start).await?;
         let id = str_field(&page, "room").to_owned();
-        cursors.insert(id, args.since.unwrap_or_else(|| page["cursor"].as_u64().unwrap_or_default()));
+        cursors.insert(
+            id,
+            args.since
+                .unwrap_or_else(|| page["cursor"].as_u64().unwrap_or_default()),
+        );
     }
     let mut printed = 0;
-    let deadline = args.timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+    let deadline = args
+        .timeout
+        .map(|timeout| tokio::time::Instant::now() + timeout);
     // `--since`: what already arrived after the cursor comes first.
     if args.since.is_some() {
         let rooms: Vec<String> = cursors.keys().cloned().collect();
@@ -316,10 +380,12 @@ async fn listen(cx: &Context<'_>, args: ListenArgs) -> Result<(), RpcError> {
     }
     while args.count.is_none_or(|count| printed < count) {
         let next = match deadline {
-            Some(deadline) => match tokio::time::timeout_at(deadline, cx.transport.next_event()).await {
-                Ok(next) => next,
-                Err(_) => break,
-            },
+            Some(deadline) => {
+                match tokio::time::timeout_at(deadline, cx.transport.next_event()).await {
+                    Ok(next) => next,
+                    Err(_) => break,
+                }
+            }
             None => cx.transport.next_event().await,
         };
         let Some(event) = next else { break };
@@ -336,7 +402,10 @@ async fn listen(cx: &Context<'_>, args: ListenArgs) -> Result<(), RpcError> {
             other => {
                 if other == "room" {
                     let room = &notice["room"];
-                    names.insert(str_field(room, "id").to_owned(), str_field(room, "name").to_owned());
+                    names.insert(
+                        str_field(room, "id").to_owned(),
+                        str_field(room, "name").to_owned(),
+                    );
                 }
                 if args.all_events {
                     cx.out.emit(notice, |n| n.to_string());
@@ -365,7 +434,9 @@ async fn catch_up(
         loop {
             // A room that appeared after we started (new contact or group) is read in full.
             let since = cursors.get(room).copied().unwrap_or_default();
-            let page = cx.call("messages.read", json!({ "room": room, "since": since })).await?;
+            let page = cx
+                .call("messages.read", json!({ "room": room, "since": since }))
+                .await?;
             cursors.insert(room.clone(), page["cursor"].as_u64().unwrap_or(since));
             for message in page["messages"].as_array().into_iter().flatten() {
                 if !outgoing && str_field(message, "direction") == "out" {
@@ -393,8 +464,13 @@ async fn group_command(cx: &Context<'_>, command: GroupCmd) -> Result<(), RpcErr
             name,
             members,
             announcement,
-        } => ("group.create", json!({ "name": name, "members": members, "announcement": announcement })),
-        GroupCmd::Invite { room, users } => ("group.invite", json!({ "room": room, "users": users })),
+        } => (
+            "group.create",
+            json!({ "name": name, "members": members, "announcement": announcement }),
+        ),
+        GroupCmd::Invite { room, users } => {
+            ("group.invite", json!({ "room": room, "users": users }))
+        }
         GroupCmd::Accept { room } => ("group.accept", json!({ "room": room })),
         GroupCmd::Decline { room } => ("group.decline", json!({ "room": room })),
         GroupCmd::Leave { room } => ("group.leave", json!({ "room": room })),
@@ -414,7 +490,11 @@ async fn group_command(cx: &Context<'_>, command: GroupCmd) -> Result<(), RpcErr
 async fn policy(cx: &Context<'_>, args: PolicyArgs) -> Result<(), RpcError> {
     let current = cx.call("policy.get", json!({})).await?;
     let mut policy = current["policy"].clone();
-    let changes = args.lock || args.unlock || args.clear_allow || !args.allow.is_empty() || args.auto_accept.is_some();
+    let changes = args.lock
+        || args.unlock
+        || args.clear_allow
+        || !args.allow.is_empty()
+        || args.auto_accept.is_some();
     if changes {
         if args.lock || args.unlock {
             policy["locked"] = json!(args.lock);
@@ -445,7 +525,11 @@ async fn policy(cx: &Context<'_>, args: PolicyArgs) -> Result<(), RpcError> {
             "locked: {}\nauto_accept: {}\nallow: {}",
             p["locked"],
             p["auto_accept"],
-            if allow == 0 { "the first contact".to_owned() } else { format!("{allow} users") }
+            if allow == 0 {
+                "the first contact".to_owned()
+            } else {
+                format!("{allow} users")
+            }
         )
     });
     Ok(())
@@ -456,7 +540,10 @@ fn user_key(contacts: &Value, user: &str) -> Result<String> {
     let contacts = contacts["contacts"].as_array().cloned().unwrap_or_default();
     let matching: Vec<&Value> = contacts
         .iter()
-        .filter(|c| str_field(c, "name").eq_ignore_ascii_case(user) || str_field(c, "user").eq_ignore_ascii_case(user))
+        .filter(|c| {
+            str_field(c, "name").eq_ignore_ascii_case(user)
+                || str_field(c, "user").eq_ignore_ascii_case(user)
+        })
         .collect();
     match matching.as_slice() {
         [contact] => Ok(str_field(contact, "user").to_owned()),

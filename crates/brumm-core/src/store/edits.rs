@@ -65,7 +65,11 @@ impl Store {
     }
 
     /// Applies (and forgets) the edit that arrived before this message, if any.
-    pub(super) fn apply_held_edit(&self, conversation: &ConversationId, id: &MessageId) -> Result<()> {
+    pub(super) fn apply_held_edit(
+        &self,
+        conversation: &ConversationId,
+        id: &MessageId,
+    ) -> Result<()> {
         let held = self
             .db
             .query_row(
@@ -127,7 +131,11 @@ impl Store {
     }
 
     /// The edit of this message was delivered: its original envelope counts for the ticks again.
-    pub fn finish_edit_delivery(&self, conversation: &ConversationId, id: &MessageId) -> Result<()> {
+    pub fn finish_edit_delivery(
+        &self,
+        conversation: &ConversationId,
+        id: &MessageId,
+    ) -> Result<()> {
         self.db.execute(
             "UPDATE messages SET edit_envelope = NULL WHERE conversation = ?1 AND id = ?2",
             params![conversation.to_stored(), id.as_slice()],

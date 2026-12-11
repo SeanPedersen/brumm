@@ -21,7 +21,9 @@ pub enum Phase {
     Ringing,
     /// Callee: accepted, dialling the caller.
     Connecting,
-    Active { since_ms: u64 },
+    Active {
+        since_ms: u64,
+    },
     /// `None`: another device of ours took the call (answered or declined).
     Ended(Option<CallOutcome>),
 }
@@ -51,9 +53,14 @@ pub enum Timer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    Signal { device: DeviceKey, signal: CallSignal },
+    Signal {
+        device: DeviceKey,
+        signal: CallSignal,
+    },
     /// Callee: dial the caller's device and present the token.
-    Dial { device: DeviceKey },
+    Dial {
+        device: DeviceKey,
+    },
     /// Close the media connection (or abort the dial) and stop the audio.
     StopMedia,
     /// Caller: store the outcome as a chat line under the call id and send it to the callee.
@@ -411,7 +418,15 @@ mod tests {
         assert_eq!(call.phase, Phase::Ringing);
         let offers = effects
             .iter()
-            .filter(|effect| matches!(effect, Effect::Signal { signal: CallSignal::Offer { .. }, .. }))
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    Effect::Signal {
+                        signal: CallSignal::Offer { .. },
+                        ..
+                    }
+                )
+            })
             .count();
         assert_eq!(offers, 2);
         assert!(effects.contains(&Effect::Start(Timer::Ring)));
@@ -421,7 +436,10 @@ mod tests {
     fn the_first_answer_wins_and_the_rest_stop_ringing() {
         let mut call = ringing_out();
         let effects = call.answered(PHONE, 2_000).expect("may answer");
-        assert_eq!(effects, vec![cancel(LAPTOP, CancelReason::AnsweredElsewhere)]);
+        assert_eq!(
+            effects,
+            vec![cancel(LAPTOP, CancelReason::AnsweredElsewhere)]
+        );
         assert_eq!(call.phase, Phase::Active { since_ms: 2_000 });
         assert_eq!(call.answered(LAPTOP, 2_100), None);
         let effects = call.hang_up(5_000);
@@ -444,7 +462,13 @@ mod tests {
     #[test]
     fn a_decline_ends_the_call_everywhere() {
         let mut call = ringing_out();
-        let effects = call.signal(LAPTOP, &CallSignal::Decline { call: ID, busy: true });
+        let effects = call.signal(
+            LAPTOP,
+            &CallSignal::Decline {
+                call: ID,
+                busy: true,
+            },
+        );
         assert_eq!(
             effects,
             vec![
@@ -458,14 +482,23 @@ mod tests {
     fn no_reachable_device_is_no_answer() {
         let mut call = ringing_out();
         assert!(call.unreachable(PHONE).is_empty());
-        assert_eq!(call.unreachable(LAPTOP), vec![Effect::Record(CallOutcome::NoAnswer)]);
+        assert_eq!(
+            call.unreachable(LAPTOP),
+            vec![Effect::Record(CallOutcome::NoAnswer)]
+        );
     }
 
     #[test]
     fn a_device_giving_up_after_accepting_fails_the_call_once_all_are_gone() {
         let mut call = ringing_out();
-        assert!(call.signal(PHONE, &CallSignal::Hangup { call: ID }).is_empty());
-        assert_eq!(call.unreachable(LAPTOP), vec![Effect::Record(CallOutcome::Failed)]);
+        assert!(
+            call.signal(PHONE, &CallSignal::Hangup { call: ID })
+                .is_empty()
+        );
+        assert_eq!(
+            call.unreachable(LAPTOP),
+            vec![Effect::Record(CallOutcome::Failed)]
+        );
     }
 
     #[test]
@@ -529,20 +562,26 @@ mod tests {
     #[test]
     fn answered_elsewhere_ends_without_outcome() {
         let mut call = ringing_in();
-        call.signal(CALLER_DEVICE, &CallSignal::Cancel {
-            call: ID,
-            reason: CancelReason::AnsweredElsewhere,
-        });
+        call.signal(
+            CALLER_DEVICE,
+            &CallSignal::Cancel {
+                call: ID,
+                reason: CancelReason::AnsweredElsewhere,
+            },
+        );
         assert_eq!(call.phase, Phase::Ended(None));
     }
 
     #[test]
     fn only_the_caller_device_may_cancel() {
         let mut call = ringing_in();
-        call.signal(PHONE, &CallSignal::Cancel {
-            call: ID,
-            reason: CancelReason::Cancelled,
-        });
+        call.signal(
+            PHONE,
+            &CallSignal::Cancel {
+                call: ID,
+                reason: CancelReason::Cancelled,
+            },
+        );
         assert_eq!(call.phase, Phase::Ringing);
     }
 

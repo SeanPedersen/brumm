@@ -13,7 +13,10 @@ use crate::{
     group::{
         GroupId, GroupOp, OpHash, OpKind,
         checkpoint::{self, Checkpoint},
-        keys::{ChainState, EpochId, open_at_rest, open_with_key, random_secret, seal_at_rest, seal_with_key},
+        keys::{
+            ChainState, EpochId, open_at_rest, open_with_key, random_secret, seal_at_rest,
+            seal_with_key,
+        },
         message::{GroupMessage, GroupPayload, GroupWire, MAX_CHECKPOINT_BYTES},
         oplog,
     },
@@ -48,12 +51,25 @@ impl Node {
             .unwrap_or_else(|| ChainState::new(&epoch.secret, &own));
         let (counter, key) = chain.next_key();
         self.save_chain(group, &epoch.id, &own, &chain)?;
-        let message = GroupMessage::seal(&device_secret, *group, epoch.id, counter, &key, now_ms(), &payload);
+        let message = GroupMessage::seal(
+            &device_secret,
+            *group,
+            epoch.id,
+            counter,
+            &key,
+            now_ms(),
+            &payload,
+        );
         self.publish_unit(group, GroupWire::Message(message), epoch.secret, track)?;
         Ok(epoch.id)
     }
 
-    fn load_chain(&self, group: &GroupId, epoch: &EpochId, device: &[u8; 32]) -> Result<Option<ChainState>> {
+    fn load_chain(
+        &self,
+        group: &GroupId,
+        epoch: &EpochId,
+        device: &[u8; 32],
+    ) -> Result<Option<ChainState>> {
         let key = at_rest_key(&self.device_secret()?);
         Ok(self
             .store
@@ -62,10 +78,20 @@ impl Node {
             .and_then(|plain| wire::decode(&plain).ok()))
     }
 
-    fn save_chain(&self, group: &GroupId, epoch: &EpochId, device: &[u8; 32], chain: &ChainState) -> Result<()> {
+    fn save_chain(
+        &self,
+        group: &GroupId,
+        epoch: &EpochId,
+        device: &[u8; 32],
+        chain: &ChainState,
+    ) -> Result<()> {
         let key = at_rest_key(&self.device_secret()?);
-        self.store
-            .save_chain(group, epoch, device, &seal_at_rest(&key, &wire::encode(chain)))
+        self.store.save_chain(
+            group,
+            epoch,
+            device,
+            &seal_at_rest(&key, &wire::encode(chain)),
+        )
     }
 
     /// `SendText` / `SendFile` in a group.
@@ -78,14 +104,23 @@ impl Node {
         let me = self.active_me()?.user_key();
         let runtime = self.group(&group)?;
         ensure!(runtime.is_active(), "you are no longer in this group");
-        ensure!(runtime.state().may_post(&me), "only admins can post in this group");
+        ensure!(
+            runtime.state().may_post(&me),
+            "only admins can post in this group"
+        );
         let message = ChatMessage {
             id,
             sent_at_ms: now_ms(),
             body,
         };
-        ensure!(message.body.is_valid(), "message is empty, too long or the file is too large");
-        ensure!(!matches!(message.body, Body::Call(_)), "groups have no calls");
+        ensure!(
+            message.body.is_valid(),
+            "message is empty, too long or the file is too large"
+        );
+        ensure!(
+            !matches!(message.body, Body::Call(_)),
+            "groups have no calls"
+        );
         let conversation = Self::conversation_of(&group);
         self.store.insert_group_message(
             &conversation,
@@ -98,7 +133,9 @@ impl Node {
             self.events.emit(Event::MessageAdded(view));
         }
         let payload = match message.body {
-            Body::Text(_) | Body::Reply { .. } | Body::Call(_) => GroupPayload::Chat(message.clone()),
+            Body::Text(_) | Body::Reply { .. } | Body::Call(_) => {
+                GroupPayload::Chat(message.clone())
+            }
             Body::File { name, data } => {
                 let key = random_secret();
                 let ciphertext = seal_with_key(&key, FILE_AAD, &data);
@@ -125,7 +162,10 @@ impl Node {
         for_everyone: bool,
     ) -> Result<()> {
         let conversation = Self::conversation_of(&group);
-        ensure!(!ids.is_empty() && ids.len() <= MAX_DELETE_IDS, "nothing to delete or too many messages at once");
+        ensure!(
+            !ids.is_empty() && ids.len() <= MAX_DELETE_IDS,
+            "nothing to delete or too many messages at once"
+        );
         if for_everyone && !self.store.all_outgoing(&conversation, &ids)? {
             bail!("you can only delete your own messages for everyone");
         }
@@ -146,17 +186,26 @@ impl Node {
 
     /// Edits one of our own text messages in a group. The tick goes back to pending and becomes
     /// sent once the edit unit reached a neighbour or a relay (`net.rs`, tracked like a message).
-    pub(in crate::node) fn edit_group_message(&mut self, group: GroupId, id: MessageId, text: String) -> Result<()> {
+    pub(in crate::node) fn edit_group_message(
+        &mut self,
+        group: GroupId,
+        id: MessageId,
+        text: String,
+    ) -> Result<()> {
         let me = self.active_me()?.user_key();
         let runtime = self.group(&group)?;
         ensure!(runtime.is_active(), "you are no longer in this group");
-        ensure!(runtime.state().may_post(&me), "only admins can post in this group");
+        ensure!(
+            runtime.state().may_post(&me),
+            "only admins can post in this group"
+        );
         let conversation = Self::conversation_of(&group);
         let Some(edit) = self.prepare_edit(&conversation, id, text)? else {
             return Ok(());
         };
         self.announce_edit(&conversation, &edit, None)?;
-        self.store.set_status(&conversation, &id, DeliveryStatus::Pending)?;
+        self.store
+            .set_status(&conversation, &id, DeliveryStatus::Pending)?;
         self.events.emit(Event::MessageStatusChanged {
             conversation,
             id,
@@ -166,7 +215,12 @@ impl Node {
         Ok(())
     }
 
-    pub(in crate::node) fn react_in_group(&mut self, group: GroupId, id: MessageId, emoji: String) -> Result<()> {
+    pub(in crate::node) fn react_in_group(
+        &mut self,
+        group: GroupId,
+        id: MessageId,
+        emoji: String,
+    ) -> Result<()> {
         let me = self.active_me()?.user_key();
         let conversation = Self::conversation_of(&group);
         let reaction = Reaction {
@@ -178,7 +232,10 @@ impl Node {
             reaction.is_valid() && self.store.message_exists(&conversation, &id)?,
             "cannot react to this message"
         );
-        if let Some(reactions) = self.store.set_group_reaction(&conversation, &me, true, &reaction)? {
+        if let Some(reactions) =
+            self.store
+                .set_group_reaction(&conversation, &me, true, &reaction)?
+        {
             self.events.emit(Event::ReactionsChanged {
                 conversation,
                 id,
@@ -191,7 +248,12 @@ impl Node {
 
     /// `Ok(true)`: done with this unit (applied or dropped for good); `Ok(false)`: keep it and
     /// try again later (epoch, ops or a blob missing).
-    pub(super) fn process_unit(&mut self, group: &GroupId, id: &[u8; 32], unit: &GroupWire) -> Result<bool> {
+    pub(super) fn process_unit(
+        &mut self,
+        group: &GroupId,
+        id: &[u8; 32],
+        unit: &GroupWire,
+    ) -> Result<bool> {
         let author = unit.author_device();
         let Some(user) = self.group(group)?.member_of_device(&author) else {
             return Ok(true);
@@ -223,7 +285,10 @@ impl Node {
             if message.sent_at_ms.saturating_add(JOIN_CLOCK_SKEW_MS) < runtime.joined_at_ms {
                 return Ok(true);
             }
-            runtime.unknown_since.entry(message.epoch).or_insert_with(now_ms);
+            runtime
+                .unknown_since
+                .entry(message.epoch)
+                .or_insert_with(now_ms);
             return Ok(false);
         };
         let mut chain = self
@@ -237,7 +302,8 @@ impl Node {
             tracing::warn!("group message does not decrypt");
             return Ok(true);
         };
-        let processed = self.apply_group_payload(group, id, &epoch.id, user, message.sent_at_ms, payload)?;
+        let processed =
+            self.apply_group_payload(group, id, &epoch.id, user, message.sent_at_ms, payload)?;
         if processed {
             self.save_chain(group, &epoch.id, &message.sender_device, &chain)?;
         }
@@ -263,10 +329,24 @@ impl Node {
                 self.insert_from_member(&conversation, &message, &user, &me)?;
                 Ok(true)
             }
-            GroupPayload::File { id, sent_at_ms, name, size, blob, key } => {
+            GroupPayload::File {
+                id,
+                sent_at_ms,
+                name,
+                size,
+                blob,
+                key,
+            } => {
                 let len = size + FILE_TAG_BYTES;
                 let Some(ciphertext) = self.store.blob_range(&blob, 0, len)? else {
-                    self.fetch_blob(group, blob, 0, len, Some(user), super::net::BlobPurpose::File { unit: *unit })?;
+                    self.fetch_blob(
+                        group,
+                        blob,
+                        0,
+                        len,
+                        Some(user),
+                        super::net::BlobPurpose::File { unit: *unit },
+                    )?;
                     return Ok(false);
                 };
                 let Some(data) = open_with_key(&key, FILE_AAD, &ciphertext) else {
@@ -296,14 +376,21 @@ impl Node {
                 }
                 let removed = self.store.delete_messages(&conversation, &allowed, None)?;
                 if !removed.is_empty() {
-                    self.events.emit(Event::MessagesDeleted { conversation, ids: removed });
+                    self.events.emit(Event::MessagesDeleted {
+                        conversation,
+                        ids: removed,
+                    });
                     self.emit_preview(&conversation)?;
                 }
                 Ok(true)
             }
             GroupPayload::Edit(edit) => {
-                let by_author = self.store.message_sender(&conversation, &edit.message_id)? == Some(user);
-                if edit.is_valid() && by_author && self.store.apply_edit(&conversation, &edit, None)? {
+                let by_author =
+                    self.store.message_sender(&conversation, &edit.message_id)? == Some(user);
+                if edit.is_valid()
+                    && by_author
+                    && self.store.apply_edit(&conversation, &edit, None)?
+                {
                     self.events.emit(Event::MessageEdited {
                         conversation,
                         id: edit.message_id,
@@ -315,9 +402,15 @@ impl Node {
             }
             GroupPayload::Reaction(reaction) => {
                 if reaction.is_valid()
-                    && self.store.message_exists(&conversation, &reaction.message_id)?
-                    && let Some(reactions) =
-                        self.store.set_group_reaction(&conversation, &user, user == me, &reaction)?
+                    && self
+                        .store
+                        .message_exists(&conversation, &reaction.message_id)?
+                    && let Some(reactions) = self.store.set_group_reaction(
+                        &conversation,
+                        &user,
+                        user == me,
+                        &reaction,
+                    )?
                 {
                     self.events.emit(Event::ReactionsChanged {
                         conversation,
@@ -334,19 +427,35 @@ impl Node {
                 }
                 let is_add = matches!(op.kind, OpKind::Add { .. });
                 self.apply_ops(group, vec![op.clone()], OpSource::Message)?;
-                if is_add && op.verify() && let Some(parent) = self.group(group)?.epochs.get(epoch).cloned() {
+                if is_add
+                    && op.verify()
+                    && let Some(parent) = self.group(group)?.epochs.get(epoch).cloned()
+                {
                     self.install_epoch(group, parent.after_add(&op, now_ms()))?;
                 }
                 let _ = sent_at_ms;
                 Ok(true)
             }
-            GroupPayload::Checkpoint(checkpoint) => self.receive_checkpoint(group, *checkpoint, sent_at_ms),
+            GroupPayload::Checkpoint(checkpoint) => {
+                self.receive_checkpoint(group, *checkpoint, sent_at_ms)
+            }
             GroupPayload::CheckpointBlob { blob, len } => {
                 if len > MAX_CHECKPOINT_BYTES || !self.group(group)?.state().is_admin(&user) {
                     return Ok(true);
                 }
-                let Some(bytes) = self.store.blob_range(&blob, 0, len)?.filter(|bytes| bytes.len() as u64 == len) else {
-                    self.fetch_blob(group, blob, 0, len, Some(user), super::net::BlobPurpose::File { unit: *unit })?;
+                let Some(bytes) = self
+                    .store
+                    .blob_range(&blob, 0, len)?
+                    .filter(|bytes| bytes.len() as u64 == len)
+                else {
+                    self.fetch_blob(
+                        group,
+                        blob,
+                        0,
+                        len,
+                        Some(user),
+                        super::net::BlobPurpose::File { unit: *unit },
+                    )?;
                     return Ok(false);
                 };
                 match wire::decode::<Checkpoint>(&bytes) {
@@ -380,9 +489,11 @@ impl Node {
             }
             GroupPayload::DeviceKeys(keys) => {
                 let state = self.group(group)?.state().clone();
-                let listed = self
-                    .device_list_of(&user, &state)?
-                    .is_some_and(|list| list.entries.iter().any(|entry| *entry.device_id().as_bytes() == keys.device_id));
+                let listed = self.device_list_of(&user, &state)?.is_some_and(|list| {
+                    list.entries
+                        .iter()
+                        .any(|entry| *entry.device_id().as_bytes() == keys.device_id)
+                });
                 if keys.verify() && listed {
                     self.store.save_device_keys(&user, &keys)?;
                 }
@@ -416,10 +527,17 @@ impl Node {
     /// Installs a checkpoint that our own log confirms. `Ok(false)`: it covers ops we do not
     /// have yet (they come with the same catch-up), so the unit waits, for at most
     /// [`CHECKPOINT_WAIT_MS`] after it was sent.
-    fn receive_checkpoint(&mut self, group: &GroupId, checkpoint: Checkpoint, sent_at_ms: u64) -> Result<bool> {
+    fn receive_checkpoint(
+        &mut self,
+        group: &GroupId,
+        checkpoint: Checkpoint,
+        sent_at_ms: u64,
+    ) -> Result<bool> {
         let runtime = self.group(group)?;
         let current = runtime.checkpoint.clone();
-        let newer = current.as_ref().is_none_or(|current| checkpoint.supersedes(current));
+        let newer = current
+            .as_ref()
+            .is_none_or(|current| checkpoint.supersedes(current));
         if checkpoint.group != *group || !newer || !checkpoint.verify() {
             return Ok(true);
         }
@@ -458,7 +576,12 @@ impl Node {
         runtime.checkpoint_tried_at = seq;
         let runtime = self.groups.get(group).context("group loaded above")?;
         let user = &self.me.as_ref().context("no identity")?.user;
-        let next = Checkpoint::new(user, runtime.state(), runtime.checkpoint.as_ref(), &runtime.ops);
+        let next = Checkpoint::new(
+            user,
+            runtime.state(),
+            runtime.checkpoint.as_ref(),
+            &runtime.ops,
+        );
         let bytes = wire::encode(&next);
         let blob = next.hash();
         // Applied here first: a failed post must not make it due again. Members that miss the
@@ -519,7 +642,9 @@ impl Node {
     pub(in crate::node) fn announce_device_list_to_groups(&mut self) -> Result<()> {
         let list = self.me()?.profile.devices.clone();
         for group in self.store.active_group_ids()? {
-            if let Err(err) = self.post_group_payload(&group, GroupPayload::DeviceList(list.clone()), None) {
+            if let Err(err) =
+                self.post_group_payload(&group, GroupPayload::DeviceList(list.clone()), None)
+            {
                 tracing::info!(?err, "device list not posted to a group");
             }
         }

@@ -47,6 +47,7 @@ impl Node {
             return Ok(());
         };
         self.reconcile.last_seen.insert(device, Instant::now());
+        self.own_device_seen(&device, now_ms())?;
         self.start_round(&entry)
     }
 
@@ -206,7 +207,7 @@ impl Node {
             .collect()
     }
 
-    fn own_other_device(&self, device: &EndpointId) -> Option<DeviceEntry> {
+    pub(super) fn own_other_device(&self, device: &EndpointId) -> Option<DeviceEntry> {
         self.own_other_devices()
             .into_iter()
             .find(|entry| entry.device_id() == *device)

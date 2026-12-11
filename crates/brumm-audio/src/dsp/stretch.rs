@@ -53,9 +53,7 @@ impl Default for Stretcher {
 impl Stretcher {
     pub fn new() -> Self {
         let window = (0..WINDOW)
-            .map(|index| {
-                0.5 - 0.5 * (std::f32::consts::TAU * index as f32 / WINDOW as f32).cos()
-            })
+            .map(|index| 0.5 - 0.5 * (std::f32::consts::TAU * index as f32 / WINDOW as f32).cos())
             .collect();
         Self {
             window,
@@ -265,9 +263,16 @@ mod tests {
     fn speed_one_returns_the_input_after_the_fade_in() {
         let input = tone(220.0, 48_000);
         let output = stretch(&input, 1.0);
-        assert!(output.len().abs_diff(input.len()) <= WINDOW, "{}", output.len());
+        assert!(
+            output.len().abs_diff(input.len()) <= WINDOW,
+            "{}",
+            output.len()
+        );
         for (index, (out, original)) in output.iter().zip(&input).enumerate().skip(HOP) {
-            assert!((out - original).abs() < 1.0e-4, "sample {index}: {out} vs {original}");
+            assert!(
+                (out - original).abs() < 1.0e-4,
+                "sample {index}: {out} vs {original}"
+            );
         }
     }
 
@@ -306,6 +311,9 @@ mod tests {
         }
         let position = stretcher.source_position() as f32;
         let expected = 10.0 * BLOCK as f32 * 2.0;
-        assert!((position - expected).abs() < WINDOW as f32 * 2.0, "{position} vs {expected}");
+        assert!(
+            (position - expected).abs() < WINDOW as f32 * 2.0,
+            "{position} vs {expected}"
+        );
     }
 }

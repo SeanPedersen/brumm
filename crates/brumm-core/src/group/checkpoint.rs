@@ -136,8 +136,7 @@ impl Checkpoint {
             .covered
             .iter()
             .all(|hash| self.covered.binary_search(hash).is_ok());
-        extends
-            && (self.covered.len() > current.covered.len() || self.hash() < current.hash())
+        extends && (self.covered.len() > current.covered.len() || self.hash() < current.hash())
     }
 
     pub fn covers(&self, hash: &OpHash) -> bool {
@@ -185,7 +184,13 @@ mod tests {
         let tail_leave = users[0].op(group, state.heads.clone(), OpKind::Leave);
         ops.push(tail_leave.clone());
         let heads = fold(group, None, &ops).state.heads;
-        let tail_rename = owner.op(group, heads, OpKind::Rename { name: "Bigger".into() });
+        let tail_rename = owner.op(
+            group,
+            heads,
+            OpKind::Rename {
+                name: "Bigger".into(),
+            },
+        );
         ops.push(tail_rename.clone());
 
         let full = fold(group, None, &ops).state;
@@ -228,14 +233,21 @@ mod tests {
         let first = Checkpoint::new(&owner.identity, &first_state, None, &ops);
         let extra = TestUser::new("Extra");
         ops.push(owner.op(group, first_state.heads.clone(), extra.add_kind(&group, 0)));
-        let tail: Vec<GroupOp> = ops.iter().filter(|op| !first.covers(&op.hash())).cloned().collect();
+        let tail: Vec<GroupOp> = ops
+            .iter()
+            .filter(|op| !first.covers(&op.hash()))
+            .cloned()
+            .collect();
         let second_state = fold(group, Some(&first), &tail).state;
         let second = Checkpoint::new(&owner.identity, &second_state, Some(&first), &tail);
         assert!(second.verify());
         assert!(second.matches_log(Some(&first), &tail));
         assert!(second.supersedes(&first));
         assert!(!first.supersedes(&second));
-        assert_eq!(fold(group, Some(&second), &[]).state, fold(group, None, &ops).state);
+        assert_eq!(
+            fold(group, Some(&second), &[]).state,
+            fold(group, None, &ops).state
+        );
         assert!(!is_due(&second_state, Some(&second), CHECKPOINT_OPS));
     }
 }

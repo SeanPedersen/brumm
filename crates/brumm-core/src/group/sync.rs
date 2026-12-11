@@ -172,7 +172,11 @@ pub fn respond(items: &[Item], incoming: &[Range]) -> Step {
         }
         lower = range.upper;
     }
-    while step.reply.last().is_some_and(|range| range.mode == Mode::Skip) {
+    while step
+        .reply
+        .last()
+        .is_some_and(|range| range.mode == Mode::Skip)
+    {
         step.reply.pop();
     }
     step.we_lack.sort_unstable();
@@ -203,7 +207,11 @@ mod tests {
         let mut frames = 1;
         let mut b_turn = true;
         while !message.is_empty() {
-            let step = if b_turn { respond(b, &message) } else { respond(a, &message) };
+            let step = if b_turn {
+                respond(b, &message)
+            } else {
+                respond(a, &message)
+            };
             let (lacks_here, lacks_there) = if b_turn {
                 (&mut b_lacks, &mut a_lacks)
             } else {
@@ -231,10 +239,14 @@ mod tests {
         let a = sorted((0..5000).filter(|n| n % 997 != 0));
         let b = sorted((0..5000).filter(|n| n % 1009 != 0));
         let (a_lacks, b_lacks, _, bytes) = reconcile(&a, &b);
-        let expected_a: BTreeSet<ItemId> =
-            (0..5000).filter(|n| n % 997 == 0 && n % 1009 != 0).map(|n| item(n).id).collect();
-        let expected_b: BTreeSet<ItemId> =
-            (0..5000).filter(|n| n % 1009 == 0 && n % 997 != 0).map(|n| item(n).id).collect();
+        let expected_a: BTreeSet<ItemId> = (0..5000)
+            .filter(|n| n % 997 == 0 && n % 1009 != 0)
+            .map(|n| item(n).id)
+            .collect();
+        let expected_b: BTreeSet<ItemId> = (0..5000)
+            .filter(|n| n % 1009 == 0 && n % 997 != 0)
+            .map(|n| item(n).id)
+            .collect();
         assert_eq!(a_lacks, expected_a);
         assert_eq!(b_lacks, expected_b);
         // Far less than shipping 5000 ids (160 KB).

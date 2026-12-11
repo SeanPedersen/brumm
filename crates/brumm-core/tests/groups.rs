@@ -5,13 +5,14 @@ mod common;
 
 use std::time::Duration;
 
+use brumm_core::node::GroupTiming;
 use brumm_core::{
     api::{
-        Command, ConversationId, DeliveryStatus, Direction, Event, GroupId, GroupStatus, InvitationStage, Role,
+        Command, ConversationId, DeliveryStatus, Direction, Event, GroupId, GroupStatus,
+        InvitationStage, Role,
     },
     identity::UserKey,
 };
-use brumm_core::node::GroupTiming;
 use common::{TestNode, local_relay, texts};
 
 struct Trio {
@@ -36,7 +37,9 @@ async fn trio_tuned(prefix: &str, timing: GroupTiming) -> Trio {
     let carol_key = carol.create_identity("Carol").await;
     alice.befriend(&mut bob).await;
     alice.befriend(&mut carol).await;
-    let group = alice.create_group("Chess club", false, vec![bob_key, carol_key]).await;
+    let group = alice
+        .create_group("Chess club", false, vec![bob_key, carol_key])
+        .await;
     bob.join_group(group).await;
     carol.join_group(group).await;
     alice.group_members(group, 3).await;
@@ -66,34 +69,54 @@ async fn members_chat_and_a_kicked_member_cannot_read_on() {
     carol.wait_group_texts(group, &["welcome all"]).await;
 
     bob.send_group_text(group, "hi from bob").await;
-    let seen = alice.wait_group_texts(group, &["welcome all", "hi from bob"]).await;
+    let seen = alice
+        .wait_group_texts(group, &["welcome all", "hi from bob"])
+        .await;
     let from_bob = &seen[1];
     assert_eq!(from_bob.direction, Direction::Incoming);
-    assert_eq!(from_bob.sender.as_ref().map(|sender| sender.display_name.as_str()), Some("Bob"));
-    carol.wait_group_texts(group, &["welcome all", "hi from bob"]).await;
+    assert_eq!(
+        from_bob
+            .sender
+            .as_ref()
+            .map(|sender| sender.display_name.as_str()),
+        Some("Bob")
+    );
+    carol
+        .wait_group_texts(group, &["welcome all", "hi from bob"])
+        .await;
 
     // Alice kicks Carol; Carol learns it and stops; Alice rekeys after the batch window.
-    alice.send(Command::RemoveMember { group, user: carol_key });
+    alice.send(Command::RemoveMember {
+        group,
+        user: carol_key,
+    });
     carol
         .group_changed(|view| view.id == group && view.status == GroupStatus::Removed)
         .await;
     alice.group_members(group, 2).await;
     alice.wait_sql("SELECT count(*) FROM group_rekeys", 1).await;
-    bob.wait_sql("SELECT count(*) FROM group_rekeys WHERE opened = 1", 1).await;
+    bob.wait_sql("SELECT count(*) FROM group_rekeys WHERE opened = 1", 1)
+        .await;
 
     alice.send_group_text(group, "carol is gone").await;
-    bob.wait_group_texts(group, &["welcome all", "hi from bob", "carol is gone"]).await;
+    bob.wait_group_texts(group, &["welcome all", "hi from bob", "carol is gone"])
+        .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(
         texts(&carol.group_messages(group).await),
         vec!["welcome all", "hi from bob"],
         "a removed member must not read the next epoch"
     );
-    assert_eq!(carol.sql_number("SELECT count(*) FROM group_epochs"), 0, "keys dropped");
+    assert_eq!(
+        carol.sql_number("SELECT count(*) FROM group_epochs"),
+        0,
+        "keys dropped"
+    );
 
     // Bob leaves; Alice sees him go and stays alone.
     bob.send(Command::LeaveGroup { group });
-    bob.group_changed(|view| view.id == group && view.status == GroupStatus::Left).await;
+    bob.group_changed(|view| view.id == group && view.status == GroupStatus::Left)
+        .await;
     alice.group_members(group, 1).await;
 }
 
@@ -113,10 +136,18 @@ async fn a_member_edits_a_message_and_only_its_author_can() {
     carol.wait_group_texts(group, &["meeting at 5"]).await;
 
     // Alice did not write it.
-    alice.send(Command::EditMessage { conversation, id, text: "hijacked".into() });
+    alice.send(Command::EditMessage {
+        conversation,
+        id,
+        text: "hijacked".into(),
+    });
     alice.expect_error().await;
 
-    bob.send(Command::EditMessage { conversation, id, text: "meeting at 6".into() });
+    bob.send(Command::EditMessage {
+        conversation,
+        id,
+        text: "meeting at 6".into(),
+    });
     bob.status(id, DeliveryStatus::Pending).await;
     for node in [&mut alice, &mut carol] {
         let seen = node.wait_group_texts(group, &["meeting at 6"]).await;
@@ -144,15 +175,31 @@ async fn a_group_reply_quotes_its_original_for_every_member() {
     alice.wait_group_texts(group, &["who brings snacks?"]).await;
     carol.wait_group_texts(group, &["who brings snacks?"]).await;
 
-    alice.send(Command::SendReply { conversation, text: "me".into(), reply_to: original });
+    alice.send(Command::SendReply {
+        conversation,
+        text: "me".into(),
+        reply_to: original,
+    });
     for node in [&mut bob, &mut carol] {
-        let seen = node.wait_group_texts(group, &["who brings snacks?", "me"]).await;
+        let seen = node
+            .wait_group_texts(group, &["who brings snacks?", "me"])
+            .await;
         let quote = seen[1].reply.as_ref().expect("quote");
-        assert_eq!((quote.id, quote.state, quote.text.as_str()), (original, ReplyState::Live, "who brings snacks?"));
+        assert_eq!(
+            (quote.id, quote.state, quote.text.as_str()),
+            (original, ReplyState::Live, "who brings snacks?")
+        );
     }
     let on_carol = carol.group_messages(group).await;
     assert_eq!(on_carol[1].reply.as_ref().unwrap().author, "Bob");
-    assert_eq!(bob.group_messages(group).await[1].reply.as_ref().unwrap().author, "You");
+    assert_eq!(
+        bob.group_messages(group).await[1]
+            .reply
+            .as_ref()
+            .unwrap()
+            .author,
+        "You"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -164,8 +211,13 @@ async fn the_owner_leaving_hands_the_group_to_the_first_admin() {
         carol_key,
         group,
     } = trio("group-owner").await;
-    alice.send(Command::SetRole { group, user: carol_key, admin: true });
-    bob.group_changed(|view| view.id == group && view.owner.is_some()).await;
+    alice.send(Command::SetRole {
+        group,
+        user: carol_key,
+        admin: true,
+    });
+    bob.group_changed(|view| view.id == group && view.owner.is_some())
+        .await;
     carol
         .group_changed(|view| view.id == group && view.my_role == Some(Role::Admin))
         .await;
@@ -178,11 +230,17 @@ async fn the_owner_leaving_hands_the_group_to_the_first_admin() {
     carol
         .group_changed(|view| view.id == group && view.my_role == Some(Role::Owner))
         .await;
-    alice.group_changed(|view| view.id == group && view.status == GroupStatus::Left).await;
+    alice
+        .group_changed(|view| view.id == group && view.status == GroupStatus::Left)
+        .await;
 
     // Renaming now works for the new owner (no admin online needed for anyone else).
-    carol.send(Command::RenameGroup { group, name: "Carol's club".into() });
-    bob.group_changed(|view| view.id == group && view.name == "Carol's club").await;
+    carol.send(Command::RenameGroup {
+        group,
+        name: "Carol's club".into(),
+    });
+    bob.group_changed(|view| view.id == group && view.name == "Carol's club")
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -204,7 +262,9 @@ async fn a_member_back_online_catches_up_from_other_members() {
     // No relay in this test: Carol can only get them from Bob.
     let mut carol = carol_offline.start();
     carol.ready().await;
-    carol.wait_group_texts(group, &["one", "two", "three"]).await;
+    carol
+        .wait_group_texts(group, &["one", "two", "three"])
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -241,7 +301,9 @@ async fn a_second_own_device_gets_the_group_and_can_post() {
     phone.contact_added().await;
 
     let group = laptop.create_group("Family", false, vec![bob_key]).await;
-    phone.group_changed(|view| view.id == group && view.status == GroupStatus::Active).await;
+    phone
+        .group_changed(|view| view.id == group && view.status == GroupStatus::Active)
+        .await;
     bob.join_group(group).await;
     phone.group_members(group, 2).await;
 
@@ -250,9 +312,16 @@ async fn a_second_own_device_gets_the_group_and_can_post() {
     phone.wait_group_texts(group, &["hello alice"]).await;
 
     phone.send_group_text(group, "from the phone").await;
-    bob.wait_group_texts(group, &["hello alice", "from the phone"]).await;
-    let laptop_view = laptop.wait_group_texts(group, &["hello alice", "from the phone"]).await;
-    assert_eq!(laptop_view[1].direction, Direction::Outgoing, "own device's message is ours");
+    bob.wait_group_texts(group, &["hello alice", "from the phone"])
+        .await;
+    let laptop_view = laptop
+        .wait_group_texts(group, &["hello alice", "from the phone"])
+        .await;
+    assert_eq!(
+        laptop_view[1].direction,
+        Direction::Outgoing,
+        "own device's message is ours"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -281,7 +350,10 @@ async fn announcement_mode_files_and_reactions() {
     });
     let messages = bob.wait_group_texts(group, &[""]).await;
     let file = &messages[0];
-    assert_eq!(file.attachment.as_ref().map(|a| a.name.as_str()), Some("notes.txt"));
+    assert_eq!(
+        file.attachment.as_ref().map(|a| a.name.as_str()),
+        Some("notes.txt")
+    );
 
     bob.send(Command::React {
         conversation: ConversationId::Group(group),
@@ -297,7 +369,8 @@ async fn announcement_mode_files_and_reactions() {
     assert_eq!(reactions.others, vec![("👍".to_owned(), 1)]);
 
     alice.send(Command::SetAnnouncement { group, on: false });
-    bob.group_changed(|view| view.id == group && !view.announcement).await;
+    bob.group_changed(|view| view.id == group && !view.announcement)
+        .await;
     bob.send_group_text(group, "now I can").await;
     alice.wait_group_texts(group, &["", "now I can"]).await;
 }
@@ -361,7 +434,8 @@ async fn twenty_members_chat_and_go_on_without_an_admin() {
     let (first, rest) = members.split_first_mut().expect("members");
     first.send_group_text(group, "still here").await;
     for node in rest {
-        node.wait_group_texts(group, &["hello crowd", "still here"]).await;
+        node.wait_group_texts(group, &["hello crowd", "still here"])
+            .await;
     }
 }
 
@@ -394,9 +468,13 @@ async fn a_rekey_blob_is_replicated_and_served_by_members() {
 
     // Carol is away during the kick of Dave; Bob opens the rekey and keeps its whole blob.
     let carol_offline = carol.stop().await;
-    alice.send(Command::RemoveMember { group, user: dave_key });
+    alice.send(Command::RemoveMember {
+        group,
+        user: dave_key,
+    });
     alice.wait_sql("SELECT count(*) FROM group_rekeys", 1).await;
-    bob.wait_sql("SELECT count(*) FROM group_rekeys WHERE opened = 1", 1).await;
+    bob.wait_sql("SELECT count(*) FROM group_rekeys WHERE opened = 1", 1)
+        .await;
     // Bob has no file or photo blobs in this group: a stored blob is the replicated rekey.
     bob.wait_sql("SELECT count(*) FROM blobs", 1).await;
     alice.send_group_text(group, "after the kick").await;
@@ -410,7 +488,11 @@ async fn a_rekey_blob_is_replicated_and_served_by_members() {
     carol
         .wait_sql("SELECT count(*) FROM group_rekeys WHERE opened = 1", 1)
         .await;
-    assert_eq!(carol.sql_number("SELECT count(*) FROM blobs"), 1, "the blob came from Bob");
+    assert_eq!(
+        carol.sql_number("SELECT count(*) FROM blobs"),
+        1,
+        "the blob came from Bob"
+    );
 }
 
 /// Checkpoints travel as blobs (a big group's does not fit a unit): members fetch and install
@@ -433,14 +515,22 @@ async fn checkpoints_are_fetched_as_blobs_also_after_being_offline() {
         ..
     } = trio_tuned("group-checkpoint", timing).await;
     let has_checkpoint = "SELECT count(*) FROM groups WHERE checkpoint IS NOT NULL";
-    assert_eq!(bob.sql_number(has_checkpoint), 0, "the trio alone must not reach a checkpoint");
+    assert_eq!(
+        bob.sql_number(has_checkpoint),
+        0,
+        "the trio alone must not reach a checkpoint"
+    );
 
     let carol_offline = carol.stop().await;
     let last_name = format!("Name {CHECKPOINT_OPS}");
     for round in 1..=CHECKPOINT_OPS {
-        alice.send(Command::RenameGroup { group, name: format!("Name {round}") });
+        alice.send(Command::RenameGroup {
+            group,
+            name: format!("Name {round}"),
+        });
     }
-    bob.group_changed(|view| view.id == group && view.name == last_name).await;
+    bob.group_changed(|view| view.id == group && view.name == last_name)
+        .await;
     alice.wait_sql(has_checkpoint, 1).await;
     bob.wait_sql(has_checkpoint, 1).await;
     // Covered ops are pruned; the group goes on from the checkpoint.
@@ -453,7 +543,10 @@ async fn checkpoints_are_fetched_as_blobs_also_after_being_offline() {
     // No photo, files or blob rekeys here: the only blob is the fetched checkpoint.
     assert_eq!(carol.sql_number("SELECT count(*) FROM blobs"), 1);
     let pieces = carol.sql_number("SELECT length(data) FROM blobs") as u64 / BLOB_CHUNK_BYTES;
-    assert!(pieces >= 2, "the checkpoint should take several pieces, took {pieces}");
+    assert!(
+        pieces >= 2,
+        "the checkpoint should take several pieces, took {pieces}"
+    );
     carol.send_group_text(group, "still here").await;
     bob.wait_group_texts(group, &["still here"]).await;
 }
@@ -475,11 +568,16 @@ async fn join_after_the_inviter_left(prefix: &str, timing: GroupTiming, bob_stay
     bob.join_group(group).await;
     alice.group_members(group, 2).await;
 
-    alice.send(Command::InviteToGroup { group, users: vec![carol_key] });
+    alice.send(Command::InviteToGroup {
+        group,
+        users: vec![carol_key],
+    });
     carol.invitation_stage(group, InvitationStage::Open).await;
     carol.send(Command::AcceptGroupInvitation { group });
     // The invitation stays listed while Carol waits to be added.
-    carol.invitation_stage(group, InvitationStage::Accepted).await;
+    carol
+        .invitation_stage(group, InvitationStage::Accepted)
+        .await;
     let carol_offline = carol.stop().await;
 
     alice.group_members(group, 3).await;
@@ -495,13 +593,23 @@ async fn join_after_the_inviter_left(prefix: &str, timing: GroupTiming, bob_stay
 
     let mut carol = carol_offline.start();
     carol.ready().await;
-    carol.invitation_stage(group, InvitationStage::Loading).await;
     carol
-        .group_changed(|view| view.id == group && view.status == GroupStatus::Active && view.my_role.is_some())
+        .invitation_stage(group, InvitationStage::Loading)
+        .await;
+    carol
+        .group_changed(|view| {
+            view.id == group && view.status == GroupStatus::Active && view.my_role.is_some()
+        })
         .await;
     carol.group_members(group, 3).await;
-    assert_eq!(carol.sql_number("SELECT count(*) FROM group_pending_logs"), 0);
-    assert_eq!(carol.sql_number("SELECT count(*) FROM group_invitations"), 0);
+    assert_eq!(
+        carol.sql_number("SELECT count(*) FROM group_pending_logs"),
+        0
+    );
+    assert_eq!(
+        carol.sql_number("SELECT count(*) FROM group_invitations"),
+        0
+    );
 
     if let Some(mut bob) = bob {
         bob.send_group_text(group, "welcome carol").await;

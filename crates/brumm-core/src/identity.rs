@@ -129,8 +129,7 @@ impl DeviceCert {
 
 /// Checks an Ed25519 signature by a user (or device) key. Strict: rejects malleable signatures.
 pub fn verify_signature(key: &[u8; 32], message: &[u8], signature: &Signature) -> bool {
-    VerifyingKey::from_bytes(key)
-        .is_ok_and(|key| key.verify_strict(message, signature).is_ok())
+    VerifyingKey::from_bytes(key).is_ok_and(|key| key.verify_strict(message, signature).is_ok())
 }
 
 /// One device in a [`DeviceList`]: its cert, the Olm fallback key others use to open a

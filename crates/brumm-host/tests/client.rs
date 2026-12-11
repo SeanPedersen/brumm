@@ -49,7 +49,10 @@ async fn send_then_wait_for_delivered() {
     assert_eq!(contact.display_name, "alice");
     let chat = ConversationId::Direct(contact.user_key);
 
-    let id = bob.send(chat, text("hello from a bot"), None).await.unwrap();
+    let id = bob
+        .send(chat, text("hello from a bot"), None)
+        .await
+        .unwrap();
     let status = bob
         .wait_status(chat, id, DeliveryStatus::Delivered, DELIVERY_TIMEOUT)
         .await
@@ -81,7 +84,10 @@ async fn cursor_reads_across_pages() {
     let client = identity("reader").await;
     let notes = client.notes().unwrap();
     for index in 0..5 {
-        client.send(notes, text(&format!("note {index}")), None).await.unwrap();
+        client
+            .send(notes, text(&format!("note {index}")), None)
+            .await
+            .unwrap();
     }
 
     let mut cursor = None;
@@ -97,7 +103,12 @@ async fn cursor_reads_across_pages() {
         }
     }
     assert_eq!(pages, 3);
-    assert_eq!(texts, (0..5).map(|index| format!("note {index}")).collect::<Vec<_>>());
+    assert_eq!(
+        texts,
+        (0..5)
+            .map(|index| format!("note {index}"))
+            .collect::<Vec<_>>()
+    );
 
     // Nothing new: the cursor stays put; a later message continues from it.
     let idle = client.read_since(notes, cursor, Some(2)).await.unwrap();
@@ -116,7 +127,10 @@ async fn cursor_reads_across_pages() {
     };
     client.shutdown().await.unwrap();
     let reopened = Client::open(config).await.unwrap();
-    let after_restart = reopened.read_since(notes, Some(next.cursor), None).await.unwrap();
+    let after_restart = reopened
+        .read_since(notes, Some(next.cursor), None)
+        .await
+        .unwrap();
     assert!(after_restart.messages.is_empty());
     reopened.shutdown().await.unwrap();
 }
@@ -126,10 +140,19 @@ async fn retry_with_the_same_id_stores_once() {
     let client = identity("retry").await;
     let notes = client.notes().unwrap();
     let id = [42; 16];
-    assert_eq!(client.send(notes, text("once"), Some(id)).await.unwrap(), id);
-    assert_eq!(client.send(notes, text("once"), Some(id)).await.unwrap(), id);
+    assert_eq!(
+        client.send(notes, text("once"), Some(id)).await.unwrap(),
+        id
+    );
+    assert_eq!(
+        client.send(notes, text("once"), Some(id)).await.unwrap(),
+        id
+    );
     // A retry carrying a different body still does nothing: the id decides.
-    assert_eq!(client.send(notes, text("twice?"), Some(id)).await.unwrap(), id);
+    assert_eq!(
+        client.send(notes, text("twice?"), Some(id)).await.unwrap(),
+        id
+    );
     let page = client.read_since(notes, None, None).await.unwrap();
     assert_eq!(page.messages.len(), 1);
     assert_eq!(page.messages[0].text, "once");
@@ -137,6 +160,9 @@ async fn retry_with_the_same_id_stores_once() {
     // A failed send says why.
     let stranger = ConversationId::Direct([7; 32]);
     let error = client.send(stranger, text("hi"), None).await.unwrap_err();
-    assert!(format!("{error:#}").contains("unknown contact"), "{error:#}");
+    assert!(
+        format!("{error:#}").contains("unknown contact"),
+        "{error:#}"
+    );
     client.shutdown().await.unwrap();
 }

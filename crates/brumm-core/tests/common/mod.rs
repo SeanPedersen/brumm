@@ -407,7 +407,12 @@ impl TestNode {
     }
 
     /// Creates a group with us as owner, inviting `members`.
-    pub async fn create_group(&mut self, name: &str, announcement: bool, members: Vec<UserKey>) -> GroupId {
+    pub async fn create_group(
+        &mut self,
+        name: &str,
+        announcement: bool,
+        members: Vec<UserKey>,
+    ) -> GroupId {
         self.send(Command::CreateGroup {
             name: name.into(),
             announcement,
@@ -420,15 +425,18 @@ impl TestNode {
     /// Waits for an invitation to `group` and accepts it; returns once we are a member.
     pub async fn join_group(&mut self, group: GroupId) {
         self.expect(|event| match event {
-            Event::GroupInvitations(invitations) => {
-                invitations.iter().any(|invitation| invitation.group == group).then_some(())
-            }
+            Event::GroupInvitations(invitations) => invitations
+                .iter()
+                .any(|invitation| invitation.group == group)
+                .then_some(()),
             _ => None,
         })
         .await;
         self.send(Command::AcceptGroupInvitation { group });
-        self.group_changed(|view| view.id == group && view.status == GroupStatus::Active && view.my_role.is_some())
-            .await;
+        self.group_changed(|view| {
+            view.id == group && view.status == GroupStatus::Active && view.my_role.is_some()
+        })
+        .await;
     }
 
     /// Waits until the invitation to `group` reached `stage`.
@@ -445,7 +453,8 @@ impl TestNode {
 
     /// Waits until the group has `count` members as seen here.
     pub async fn group_members(&mut self, group: GroupId, count: u32) -> GroupView {
-        self.group_changed(|view| view.id == group && view.member_count == count).await
+        self.group_changed(|view| view.id == group && view.member_count == count)
+            .await
     }
 
     pub async fn send_group_text(&mut self, group: GroupId, text: &str) -> MessageId {
@@ -478,16 +487,24 @@ impl TestNode {
                 conversation: loaded,
                 messages,
                 ..
-            } if *loaded == conversation => {
-                Some(messages.iter().filter(|message| !message.system).cloned().collect())
-            }
+            } if *loaded == conversation => Some(
+                messages
+                    .iter()
+                    .filter(|message| !message.system)
+                    .cloned()
+                    .collect(),
+            ),
             _ => None,
         })
         .await
     }
 
     /// Polls until the group's chat texts equal `expected`.
-    pub async fn wait_group_texts(&mut self, group: GroupId, expected: &[&str]) -> Vec<MessageView> {
+    pub async fn wait_group_texts(
+        &mut self,
+        group: GroupId,
+        expected: &[&str],
+    ) -> Vec<MessageView> {
         let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
         loop {
             let messages = self.group_messages(group).await;
@@ -507,7 +524,10 @@ impl TestNode {
     pub async fn wait_sql(&self, query: &str, at_least: i64) {
         let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
         while self.sql_number(query) < at_least {
-            assert!(tokio::time::Instant::now() < deadline, "{query} stayed below {at_least}");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{query} stayed below {at_least}"
+            );
             tokio::time::sleep(CONVERSATION_POLL).await;
         }
     }

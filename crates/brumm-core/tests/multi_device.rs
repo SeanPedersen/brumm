@@ -68,6 +68,18 @@ async fn link_sync_fanout_and_revoke() {
     );
     phone.delivered(reply).await;
 
+    // The laptop heard from the phone, so its device list shows when.
+    let seen = laptop
+        .expect(|event| match event {
+            Event::Devices(devices) => devices
+                .iter()
+                .find(|device| device.device_id == phone_id)
+                .and_then(|device| device.last_seen_ms),
+            _ => None,
+        })
+        .await;
+    assert!(seen > 0);
+
     // The laptop removes the phone: the phone is revoked, Bob stops delivering to it.
     laptop.send(Command::RemoveDevice {
         device_id: phone_id,

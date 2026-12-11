@@ -21,8 +21,8 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use brumm_core::{
     api::{
-        Command, ContactView, ConversationId, DeliveryStatus, Event, EventSink, GroupId,
-        GroupView, MessageView, ProfileView, Role,
+        Command, ContactView, ConversationId, DeliveryStatus, Event, EventSink, GroupId, GroupView,
+        MessageView, ProfileView, Role,
     },
     identity::UserKey,
     invite::Invite,
@@ -229,11 +229,15 @@ impl Handle {
 
     /// A single-use `brumm://invite/` link.
     pub async fn create_invite(&self) -> Result<String> {
-        self.request(Command::CreateInvite, NETWORK_TIMEOUT, |event| match event {
-            Event::InviteCreated { link } => Some(Ok(link)),
-            Event::Error(error) => Some(Err(anyhow!(error))),
-            _ => None,
-        })
+        self.request(
+            Command::CreateInvite,
+            NETWORK_TIMEOUT,
+            |event| match event {
+                Event::InviteCreated { link } => Some(Ok(link)),
+                Event::Error(error) => Some(Err(anyhow!(error))),
+                _ => None,
+            },
+        )
         .await
     }
 
@@ -263,7 +267,12 @@ impl Handle {
         announcement: bool,
         members: Vec<UserKey>,
     ) -> Result<GroupView> {
-        let known: Vec<GroupId> = self.snapshot().groups.iter().map(|group| group.id).collect();
+        let known: Vec<GroupId> = self
+            .snapshot()
+            .groups
+            .iter()
+            .map(|group| group.id)
+            .collect();
         let name = name.trim().to_owned();
         let mut created = None;
         self.execute_watching(
@@ -492,7 +501,11 @@ impl Handle {
 
     /// Sends `command`, then a lookup that marks the end of its work; `watch` sees every
     /// event in between. The last error in between is the command's error.
-    async fn execute_watching(&self, command: Command, mut watch: impl FnMut(&Event)) -> Result<()> {
+    async fn execute_watching(
+        &self,
+        command: Command,
+        mut watch: impl FnMut(&Event),
+    ) -> Result<()> {
         let barrier: MessageId = rand::random();
         let mut events = self.events.subscribe();
         self.command(command)?;

@@ -46,7 +46,11 @@ pub async fn run(cli: Cli) -> ExitCode {
             } else {
                 eprintln!("error: {error}");
             }
-            ExitCode::from(if error.code == code::TIMEOUT { EXIT_TIMEOUT } else { EXIT_FAILED })
+            ExitCode::from(if error.code == code::TIMEOUT {
+                EXIT_TIMEOUT
+            } else {
+                EXIT_FAILED
+            })
         }
     }
 }
@@ -138,9 +142,13 @@ async fn daemon_command(
         DaemonCmd::Stop => match spawn::connect(&target).await? {
             Some(remote) => {
                 remote.call("daemon.stop", json!({})).await?;
-                out.emit(&json!({ "stopped": true }), |_| "stopping (draining open profiles)".into());
+                out.emit(&json!({ "stopped": true }), |_| {
+                    "stopping (draining open profiles)".into()
+                });
             }
-            None => out.emit(&json!({ "stopped": false }), |_| "no daemon is running".into()),
+            None => out.emit(&json!({ "stopped": false }), |_| {
+                "no daemon is running".into()
+            }),
         },
         DaemonCmd::Status => match spawn::connect(&target).await? {
             Some(remote) => {
@@ -159,7 +167,11 @@ fn print_status(out: Output, status: &serde_json::Value, socket: &std::path::Pat
     out.emit(&status, |s| {
         format!(
             "daemon pid {} (protocol v{}), {} connections, open: {}\nsocket {}",
-            s["pid"], s["protocol"], s["connections"], s["open"], socket.display()
+            s["pid"],
+            s["protocol"],
+            s["connections"],
+            s["open"],
+            socket.display()
         )
     });
 }

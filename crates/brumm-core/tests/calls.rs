@@ -67,8 +67,14 @@ async fn a_call_carries_audio_both_ways_and_leaves_a_line() {
     alice.send(Command::HangUp { call: outgoing.id });
     let alice_end = alice.call_changed(|call| ended(call).is_some()).await;
     let bob_end = bob.call_changed(|call| ended(call).is_some()).await;
-    assert!(matches!(ended(&alice_end), Some(Some(CallOutcome::Completed { .. }))));
-    assert!(matches!(ended(&bob_end), Some(Some(CallOutcome::Completed { .. }))));
+    assert!(matches!(
+        ended(&alice_end),
+        Some(Some(CallOutcome::Completed { .. }))
+    ));
+    assert!(matches!(
+        ended(&bob_end),
+        Some(Some(CallOutcome::Completed { .. }))
+    ));
 
     let alice_line = alice.call_line(outgoing.id).await;
     let bob_line = bob.call_line(outgoing.id).await;

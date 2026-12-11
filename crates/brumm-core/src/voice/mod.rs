@@ -262,7 +262,9 @@ pub fn waveform(levels: &[f32]) -> Vec<u8> {
     let bars: Vec<f32> = (0..WAVEFORM_BARS)
         .map(|bar| {
             let start = bar * levels.len() / WAVEFORM_BARS;
-            let end = ((bar + 1) * levels.len() / WAVEFORM_BARS).max(start + 1).min(levels.len());
+            let end = ((bar + 1) * levels.len() / WAVEFORM_BARS)
+                .max(start + 1)
+                .min(levels.len());
             let bucket = &levels[start.min(levels.len() - 1)..end];
             bucket.iter().copied().fold(0.0, f32::max)
         })
@@ -313,7 +315,11 @@ mod tests {
     #[test]
     fn a_file_round_trips_duration_waveform_and_packets() {
         let packets = sample_packets(250); // 5 s
-        let wave = waveform(&(0..250).map(|index| index as f32 / 250.0).collect::<Vec<_>>());
+        let wave = waveform(
+            &(0..250)
+                .map(|index| index as f32 / 250.0)
+                .collect::<Vec<_>>(),
+        );
         let file = packets.to_file(&wave);
 
         let info = probe(&file).expect("probe");

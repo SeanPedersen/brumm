@@ -63,7 +63,10 @@ pub(super) fn prioritized_chunks(mut items: Vec<HistoryItem>) -> Vec<Vec<History
 pub(super) fn count_per_contact(items: &[HistoryItem]) -> Vec<HistoryCount> {
     let mut counts: Vec<HistoryCount> = Vec::new();
     for item in items {
-        match counts.iter_mut().find(|count| count.contact == item.contact) {
+        match counts
+            .iter_mut()
+            .find(|count| count.contact == item.contact)
+        {
             Some(count) => count.messages = count.messages.saturating_add(1),
             None => counts.push(HistoryCount {
                 contact: item.contact,

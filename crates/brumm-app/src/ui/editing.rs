@@ -71,7 +71,12 @@ pub fn edit_banner(ui: &mut egui::Ui, editing: &Editing) -> bool {
 
 /// The banner above the composer while replying. Returns whether ✕ was clicked.
 pub fn reply_banner(ui: &mut egui::Ui, replying: &Replying) -> bool {
-    banner(ui, icons::reply, &format!("Reply to {}", replying.author), &replying.snippet)
+    banner(
+        ui,
+        icons::reply,
+        &format!("Reply to {}", replying.author),
+        &replying.snippet,
+    )
 }
 
 fn banner(
@@ -100,8 +105,12 @@ fn banner(
                     .color(theme::ACCENT),
             );
             ui.add(
-                egui::Label::new(egui::RichText::new(preview(original)).small().color(theme::MUTED_TEXT))
-                    .truncate(),
+                egui::Label::new(
+                    egui::RichText::new(preview(original))
+                        .small()
+                        .color(theme::MUTED_TEXT),
+                )
+                .truncate(),
             );
             ui.add_space(BANNER_VERTICAL_PADDING);
         });
@@ -155,6 +164,9 @@ mod tests {
     fn the_preview_is_one_short_line() {
         assert_eq!(preview("one line"), "one line");
         assert_eq!(preview("first\nsecond"), "first…");
-        assert_eq!(preview(&"x".repeat(PREVIEW_CHARS + 5)), format!("{}…", "x".repeat(PREVIEW_CHARS)));
+        assert_eq!(
+            preview(&"x".repeat(PREVIEW_CHARS + 5)),
+            format!("{}…", "x".repeat(PREVIEW_CHARS))
+        );
     }
 }

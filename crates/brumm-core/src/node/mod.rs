@@ -29,6 +29,7 @@ mod history_sync;
 mod inbound;
 mod linking;
 mod logout;
+mod presence;
 mod reconcile;
 
 use std::{
@@ -48,8 +49,8 @@ use tokio::sync::mpsc;
 use vodozemac::olm::Session;
 
 use crate::{
-    call::audio::CallAudio,
     api::{Command, ConversationId, DeviceView, Event, EventSink, GroupId, ProfileView},
+    call::audio::CallAudio,
     e2ee::DeviceCrypto,
     identity::{DeviceList, Profile, UserIdentity, UserKey, fingerprint},
     invite::Invite,
@@ -553,6 +554,10 @@ impl Node {
 
     fn emit_devices(&self) {
         let Some(me) = &self.me else { return };
+        let seen = self.store.devices_seen().unwrap_or_else(|err| {
+            tracing::warn!(?err, "reading device sightings failed");
+            Default::default()
+        });
         let devices = me
             .profile
             .devices
@@ -563,6 +568,7 @@ impl Node {
                 label: entry.label.clone(),
                 added_at_ms: entry.cert.issued_at_ms,
                 this_device: entry.device_id() == me.device_id,
+                last_seen_ms: seen.get(entry.device_id().as_bytes()).copied(),
             })
             .collect();
         self.events.emit(Event::Devices(devices));
@@ -581,7 +587,8 @@ impl Node {
         let log_cutoff = now.saturating_sub(groups::LOG_SERVE_WINDOW_MS);
         self.store.prune_group_log(log_cutoff)?;
         for group in self.store.active_group_ids()? {
-            self.store.cap_group_log(&group, groups::GROUP_LOG_CAP_BYTES)?;
+            self.store
+                .cap_group_log(&group, groups::GROUP_LOG_CAP_BYTES)?;
         }
         self.store.prune_blobs(log_cutoff)?;
         self.store
@@ -633,7 +640,9 @@ impl Node {
                 data,
                 purpose,
             } => self.finish_blob(group, hash, offset, data, purpose),
-            Outcome::GroupLogFetched { group, log, from } => self.finish_log_fetch(group, log, from),
+            Outcome::GroupLogFetched { group, log, from } => {
+                self.finish_log_fetch(group, log, from)
+            }
             Outcome::LogChunksPosted => {
                 self.group_posting = self.group_posting.saturating_sub(1);
                 Ok(())

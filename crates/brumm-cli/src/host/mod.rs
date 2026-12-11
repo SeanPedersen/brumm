@@ -113,7 +113,11 @@ impl Profile {
 
     async fn close(&self) {
         self.enforcer.abort();
-        let client = self.client.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let client = self
+            .client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         if let Some(client) = client
             && let Err(err) = client.shutdown().await
         {
@@ -154,7 +158,8 @@ impl Host {
 
     /// The profile, opened on first use.
     pub async fn profile(&self, name: &str) -> Result<InUse, RpcError> {
-        let data_dir = paths::profile_dir(&self.config.root, name).map_err(RpcError::invalid_params)?;
+        let data_dir =
+            paths::profile_dir(&self.config.root, name).map_err(RpcError::invalid_params)?;
         let slot = self.slot(name);
         let mut open = slot.lock().await;
         if let Some(profile) = open.as_ref() {
@@ -163,7 +168,10 @@ impl Host {
         if self.open_profiles().len() >= self.config.max_profiles {
             return Err(RpcError::new(
                 code::BUSY,
-                format!("{} profiles are open already (--max-profiles)", self.config.max_profiles),
+                format!(
+                    "{} profiles are open already (--max-profiles)",
+                    self.config.max_profiles
+                ),
             ));
         }
         let policy = policy::load(&data_dir).map_err(RpcError::from)?;
@@ -234,7 +242,9 @@ impl Host {
     pub async fn close_idle(&self, idle: Duration) {
         for (name, slot) in self.slots() {
             // Being opened or used right now.
-            let Ok(mut open) = slot.try_lock() else { continue };
+            let Ok(mut open) = slot.try_lock() else {
+                continue;
+            };
             let is_idle = open
                 .as_ref()
                 .and_then(|profile| profile.idle_for())

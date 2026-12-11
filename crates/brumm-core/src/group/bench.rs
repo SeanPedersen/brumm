@@ -13,10 +13,11 @@ use std::time::Instant;
 use iroh::SecretKey;
 
 use super::{
-    DeviceKeys, GroupId, GroupOp, MAX_GROUP_MEMBERS, OpKind, group_id, sign_consent,
+    DeviceKeys, GroupId, GroupOp, MAX_GROUP_MEMBERS, OpKind,
     checkpoint::Checkpoint,
+    group_id,
     keys::{build_slots, device_keypair, epoch_id, random_secret},
-    oplog,
+    oplog, sign_consent,
     sync::{self, Item},
 };
 use crate::{
@@ -41,7 +42,9 @@ struct Member {
 
 fn member(index: usize) -> Member {
     let identity = UserIdentity::generate();
-    let devices: Vec<SecretKey> = (0..DEVICES_PER_MEMBER).map(|_| SecretKey::generate()).collect();
+    let devices: Vec<SecretKey> = (0..DEVICES_PER_MEMBER)
+        .map(|_| SecretKey::generate())
+        .collect();
     let entries = devices
         .iter()
         .map(|device| entry(&identity, device.public()))
@@ -126,7 +129,11 @@ fn ten_thousand_members() {
     let started = Instant::now();
     let members: Vec<Member> = (0..MAX_GROUP_MEMBERS).map(member).collect();
     let (group, ops) = big_log(&members);
-    println!("setup (keys + {} signed ops): {:.1?}", ops.len(), started.elapsed());
+    println!(
+        "setup (keys + {} signed ops): {:.1?}",
+        ops.len(),
+        started.elapsed()
+    );
     let log_bytes: usize = ops.iter().map(|op| wire::encode(op).len()).sum();
     println!("op log: {:.1} MiB", mib(log_bytes as u64));
 
@@ -136,7 +143,10 @@ fn ten_thousand_members() {
     let before = resident_bytes();
     let started = Instant::now();
     let folded = oplog::fold(group, None, &ops);
-    println!("fold (permissions, order, state): {:.1?}", started.elapsed());
+    println!(
+        "fold (permissions, order, state): {:.1?}",
+        started.elapsed()
+    );
     assert_eq!(folded.state.members.len(), MAX_GROUP_MEMBERS);
     let state_bytes = wire::encode(&folded.state).len();
     println!(
@@ -148,10 +158,16 @@ fn ten_thousand_members() {
     let started = Instant::now();
     let checkpoint = Checkpoint::new(&members[0].identity, &folded.state, None, &ops);
     println!("checkpoint build: {:.1?}", started.elapsed());
-    println!("checkpoint: {:.1} MiB", mib(wire::encode(&checkpoint).len() as u64));
+    println!(
+        "checkpoint: {:.1} MiB",
+        mib(wire::encode(&checkpoint).len() as u64)
+    );
     let started = Instant::now();
     assert!(checkpoint.verify() && checkpoint.matches_log(None, &ops));
-    println!("checkpoint verify + refold check: {:.1?}", started.elapsed());
+    println!(
+        "checkpoint verify + refold check: {:.1?}",
+        started.elapsed()
+    );
 
     // A newcomer starts from the checkpoint plus a short tail.
     let tail: Vec<GroupOp> = (0..100)
@@ -208,7 +224,11 @@ fn catch_up_bytes(offline_days: u64) -> (usize, usize) {
         .collect();
     theirs.sort();
     let cutoff = (total_days - offline_days) * DAY_MS;
-    let ours: Vec<Item> = theirs.iter().filter(|item| item.sent_at_ms < cutoff).copied().collect();
+    let ours: Vec<Item> = theirs
+        .iter()
+        .filter(|item| item.sent_at_ms < cutoff)
+        .copied()
+        .collect();
     let mut bytes = 0;
     let mut lacking = 0;
     let mut ranges = sync::initiate(&ours);

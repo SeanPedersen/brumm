@@ -34,7 +34,9 @@ use crate::{
         DeviceKey, DeviceKeys, GroupId, GroupOp,
         checkpoint::Checkpoint,
         epochs::Epoch,
-        keys::{EpochId, REKEY_BATCH_WINDOW_MS, Secret, device_keypair, open_at_rest, seal_at_rest},
+        keys::{
+            EpochId, REKEY_BATCH_WINDOW_MS, Secret, device_keypair, open_at_rest, seal_at_rest,
+        },
         oplog::{self, Folded},
     },
     identity::{DeviceList, UserKey},
@@ -176,7 +178,11 @@ impl GroupRuntime {
             id: state.group,
             name: state.name.clone(),
             status: self.status,
-            my_role: if self.is_active() { state.role(me) } else { None },
+            my_role: if self.is_active() {
+                state.role(me)
+            } else {
+                None
+            },
             announcement: state.announcement,
             history_sharing: state.history_sharing,
             member_count: state.members.len() as u32,
@@ -209,7 +215,11 @@ impl Node {
         let mut keys = vec![self.own_device_keys()?];
         for known in self.store.device_keys_of(&me.user_key())? {
             if known.device_id != keys[0].device_id
-                && me.profile.devices.entry(&device_endpoint(&known.device_id)?).is_some()
+                && me
+                    .profile
+                    .devices
+                    .entry(&device_endpoint(&known.device_id)?)
+                    .is_some()
             {
                 keys.push(known);
             }
@@ -243,8 +253,8 @@ impl Node {
         }
         let key = at_rest_key(&self.device_secret()?);
         for row in self.store.epochs(group)? {
-            if let Some(epoch) = open_at_rest(&key, &row.sealed)
-                .and_then(|plain| wire::decode::<Epoch>(&plain).ok())
+            if let Some(epoch) =
+                open_at_rest(&key, &row.sealed).and_then(|plain| wire::decode::<Epoch>(&plain).ok())
             {
                 runtime.epochs.insert(epoch.id, epoch);
             }

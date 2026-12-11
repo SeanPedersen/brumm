@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use crate::{
-    conversation::{ConversationId, GroupId},
-    group::Role,
-};
-pub use crate::{
     call::session::Phase as CallPhase,
     wire::{CallId, CallOutcome},
+};
+pub use crate::{
+    conversation::{ConversationId, GroupId},
+    group::Role,
 };
 use crate::{identity::UserKey, wire::MessageId};
 
@@ -472,6 +472,8 @@ pub struct DeviceView {
     pub label: String,
     pub added_at_ms: u64,
     pub this_device: bool,
+    /// When this device last heard from it (`None`: never, or it is this device).
+    pub last_seen_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

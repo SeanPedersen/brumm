@@ -97,11 +97,15 @@ fn start(target: &Target) -> Result<()> {
         command.arg("--relay").arg(relay);
     }
     if let Some(retry) = target.retry_interval {
-        command.arg("--retry-interval").arg(format!("{}ms", duration_millis(retry)));
+        command
+            .arg("--retry-interval")
+            .arg(format!("{}ms", duration_millis(retry)));
     }
     command.arg("daemon").arg("run");
     if let Some(idle) = target.idle_exit {
-        command.arg("--idle-exit").arg(format!("{}ms", duration_millis(idle)));
+        command
+            .arg("--idle-exit")
+            .arg(format!("{}ms", duration_millis(idle)));
     }
     command
         .stdin(Stdio::null())

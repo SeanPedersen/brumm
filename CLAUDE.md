@@ -20,6 +20,9 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   and every `reconcile_interval` (5 min) while the device was seen recently, never while its outbox is non-empty.
   Deleted ids are kept in `deleted_messages` and never re-inserted (also when a delete overtakes its message).
   The UI inserts a live `MessageAdded` at its `sent_at_ms` position (`state.rs insert_in_order`), not at the end.
+- **Last seen of own devices:** every sign of life from another own device (ack, direct frame, a mailbox letter it posted, at
+  the letter's creation time) is stored in `device_seen` (schema v16, `store/presence.rs`, steps of ≥ 60 s so bursts cost no
+  writes); `node/presence.rs` re-emits `Event::Devices` when it moves. `DeviceView.last_seen_ms`, shown in "Your devices".
 - **Log out** (☰ menu, and "Erase this device" on the removed screen): `Command::LogOut` signs a device list without
   this device (any device holds the seed) and announces it to own devices + contacts, waits until no delivery/mailbox post
   is in flight (max 20 s), then `Store::wipe` (every row, `secure_delete` + `VACUUM`) and a fresh node → `Event::LoggedOut`

@@ -3,7 +3,10 @@
 
 use brumm_core::api::{Command, DeviceId, DeviceView};
 
-use crate::{state::AppState, ui::theme};
+use crate::{
+    state::AppState,
+    ui::{theme, time_fmt},
+};
 
 const WINDOW_WIDTH: f32 = 420.0;
 
@@ -52,6 +55,20 @@ fn device_list(
                 });
             });
         });
+        if !device.this_device {
+            ui.label(
+                egui::RichText::new(last_seen_text(device.last_seen_ms))
+                    .small()
+                    .color(theme::MUTED_TEXT),
+            );
+        }
+    }
+}
+
+fn last_seen_text(last_seen_ms: Option<u64>) -> String {
+    match last_seen_ms {
+        Some(at_ms) => format!("last seen {}", time_fmt::moment(at_ms)),
+        None => "not seen yet".to_owned(),
     }
 }
 

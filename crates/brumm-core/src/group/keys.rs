@@ -351,14 +351,26 @@ impl ChainState {
 pub fn seal_with_key(key: &Secret, aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let cipher = ChaCha20Poly1305::new(&(*key).into());
     cipher
-        .encrypt(&[0; SECRET_BOX_NONCE_BYTES].into(), Payload { msg: plaintext, aad })
+        .encrypt(
+            &[0; SECRET_BOX_NONCE_BYTES].into(),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .expect("in-memory encryption cannot fail")
 }
 
 pub fn open_with_key(key: &Secret, aad: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
     let cipher = ChaCha20Poly1305::new(&(*key).into());
     cipher
-        .decrypt(&[0; SECRET_BOX_NONCE_BYTES].into(), Payload { msg: ciphertext, aad })
+        .decrypt(
+            &[0; SECRET_BOX_NONCE_BYTES].into(),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .ok()
 }
 
@@ -427,15 +439,43 @@ mod tests {
         assert_eq!(rekey.inline.as_deref(), Some(blob.as_slice()));
         for device in &devices {
             let range = slot_range(&recipients, &device.keys.device_id).unwrap();
-            let opened = open_slot(&group, &rekey.epoch, &blob[range.clone()], &device.keys.device_id, &device.secret);
+            let opened = open_slot(
+                &group,
+                &rekey.epoch,
+                &blob[range.clone()],
+                &device.keys.device_id,
+                &device.secret,
+            );
             assert_eq!(opened, Some(secret));
             // Someone else's slot does not open.
-            let other = if range.start == 0 { SLOT_BYTES..2 * SLOT_BYTES } else { 0..SLOT_BYTES };
-            assert_eq!(open_slot(&group, &rekey.epoch, &blob[other], &device.keys.device_id, &device.secret), None);
+            let other = if range.start == 0 {
+                SLOT_BYTES..2 * SLOT_BYTES
+            } else {
+                0..SLOT_BYTES
+            };
+            assert_eq!(
+                open_slot(
+                    &group,
+                    &rekey.epoch,
+                    &blob[other],
+                    &device.keys.device_id,
+                    &device.secret
+                ),
+                None
+            );
         }
         assert!(slot_range(&recipients, &outsider.keys.device_id).is_none());
         for slot in blob.chunks(SLOT_BYTES) {
-            assert_eq!(open_slot(&group, &rekey.epoch, slot, &outsider.keys.device_id, &outsider.secret), None);
+            assert_eq!(
+                open_slot(
+                    &group,
+                    &rekey.epoch,
+                    slot,
+                    &outsider.keys.device_id,
+                    &outsider.secret
+                ),
+                None
+            );
         }
         let mut tampered = rekey.clone();
         tampered.membership.push([3; 32]);
@@ -497,10 +537,16 @@ mod tests {
     fn sealing_round_trips() {
         let key = random_secret();
         let sealed = seal_with_key(&key, b"header", b"hello");
-        assert_eq!(open_with_key(&key, b"header", &sealed).as_deref(), Some(&b"hello"[..]));
+        assert_eq!(
+            open_with_key(&key, b"header", &sealed).as_deref(),
+            Some(&b"hello"[..])
+        );
         assert_eq!(open_with_key(&key, b"other", &sealed), None);
         let at_rest = seal_at_rest(&key, b"secret");
-        assert_eq!(open_at_rest(&key, &at_rest).as_deref(), Some(&b"secret"[..]));
+        assert_eq!(
+            open_at_rest(&key, &at_rest).as_deref(),
+            Some(&b"secret"[..])
+        );
         assert_eq!(open_at_rest(&random_secret(), &at_rest), None);
     }
 }

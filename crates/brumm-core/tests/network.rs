@@ -106,7 +106,9 @@ async fn long_text_in_parts_via_public_nostr_relays() {
     let line = "## Route\nA line of a long markdown document about a route.\n\n";
     let long = line.repeat(51 * 1024 / line.len()).trim_end().to_owned();
     let sent = alice.send_text(bob_key, &long).await;
-    alice.status(sent, brumm_core::api::DeliveryStatus::Sent).await;
+    alice
+        .status(sent, brumm_core::api::DeliveryStatus::Sent)
+        .await;
     let _alice_offline = alice.stop().await;
 
     let mut bob = bob_offline.start();
@@ -166,7 +168,9 @@ async fn group_over_relays_and_public_nostr() {
     // Carol away: Bob's message reaches her later from Alice's log (catch-up via relays).
     let carol_offline = carol.stop().await;
     bob.send_group_text(group, "while you were out").await;
-    alice.wait_group_texts(group, &["live", "while you were out"]).await;
+    alice
+        .wait_group_texts(group, &["live", "while you were out"])
+        .await;
     let mut carol = carol_offline.start();
     carol.ready().await;
     carol

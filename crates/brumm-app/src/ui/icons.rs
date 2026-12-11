@@ -100,7 +100,11 @@ pub fn pencil(painter: &Painter, rect: Rect, color: Color32) {
 /// Reply: an arrow that turns back on itself.
 pub fn reply(painter: &Painter, rect: Rect, color: Color32) {
     let canvas = Canvas::new(painter, rect, color);
-    canvas.polyline(&[Pos2::new(10.0, 5.5), Pos2::new(4.0, 11.5), Pos2::new(10.0, 17.5)]);
+    canvas.polyline(&[
+        Pos2::new(10.0, 5.5),
+        Pos2::new(4.0, 11.5),
+        Pos2::new(10.0, 17.5),
+    ]);
     canvas.polyline(&[
         Pos2::new(4.5, 11.5),
         Pos2::new(14.0, 11.5),
@@ -178,9 +182,13 @@ pub fn mic(painter: &Painter, rect: Rect, color: Color32) {
 /// Play: a filled triangle, nudged right so it looks centered in a round button.
 pub fn play(painter: &Painter, rect: Rect, color: Color32) {
     let canvas = Canvas::new(painter, rect, color);
-    let points = [Pos2::new(8.5, 5.5), Pos2::new(19.0, 12.0), Pos2::new(8.5, 18.5)]
-        .map(|point| canvas.map(point))
-        .to_vec();
+    let points = [
+        Pos2::new(8.5, 5.5),
+        Pos2::new(19.0, 12.0),
+        Pos2::new(8.5, 18.5),
+    ]
+    .map(|point| canvas.map(point))
+    .to_vec();
     painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
 }
 

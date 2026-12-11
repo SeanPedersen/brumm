@@ -17,12 +17,8 @@ use anyhow::Result;
 use brumm_core::voice::{PACKET_SAMPLES, Packets, SAMPLE_RATE};
 
 use crate::{
-    AudioThread,
-    codec::FrameDecoder,
-    controls::Controls,
-    device::open_speaker,
-    dsp::stretch::Stretcher,
-    spawn_streams,
+    AudioThread, codec::FrameDecoder, controls::Controls, device::open_speaker,
+    dsp::stretch::Stretcher, spawn_streams,
 };
 
 /// No seek pending.
@@ -83,7 +79,11 @@ impl VoicePlayer {
     }
 
     pub fn position(&self) -> Duration {
-        let samples = self.shared.position.load(Ordering::Relaxed).min(self.total_samples);
+        let samples = self
+            .shared
+            .position
+            .load(Ordering::Relaxed)
+            .min(self.total_samples);
         Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
     }
 
@@ -226,7 +226,9 @@ mod tests {
         let mut packets = Packets::with_capacity(encoder.lookahead().unwrap(), 0, 0);
         let samples = SECONDS * SAMPLE_RATE as usize;
         let tone: Vec<f32> = (0..samples)
-            .map(|index| 0.3 * (index as f32 * 330.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin())
+            .map(|index| {
+                0.3 * (index as f32 * 330.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin()
+            })
             .collect();
         for frame in tone.as_chunks::<FRAME_SAMPLES>().0 {
             packets.push(encoder.encode(frame).unwrap());
@@ -267,10 +269,16 @@ mod tests {
             let mut source = Source::new(clip.clone(), shared.clone()).unwrap();
             let (frames, energy) = frames_until_finished(&mut source);
             let expected = (SECONDS * frames_per_second) as f32 / speed;
-            assert!((frames as f32 - expected).abs() < 4.0, "{speed}×: {frames} vs {expected}");
+            assert!(
+                (frames as f32 - expected).abs() < 4.0,
+                "{speed}×: {frames} vs {expected}"
+            );
             assert!(energy > 1_000.0, "{speed}×: silent ({energy})");
             let position = shared.position.load(Ordering::Relaxed);
-            assert!(position.abs_diff(clip.samples()) < 2 * FRAME_SAMPLES as u64, "{position}");
+            assert!(
+                position.abs_diff(clip.samples()) < 2 * FRAME_SAMPLES as u64,
+                "{position}"
+            );
         }
     }
 

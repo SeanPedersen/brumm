@@ -124,14 +124,25 @@ async fn a_reply_quotes_the_live_original_in_both_directions() {
     let seen = alice.conversation(bob_key).await;
     let reply = seen[1].reply.as_ref().expect("quote");
     assert_eq!((reply.id, reply.state), (question, ReplyState::Live));
-    assert_eq!((reply.author.as_str(), reply.text.as_str()), ("You", "lunch at noon?"));
+    assert_eq!(
+        (reply.author.as_str(), reply.text.as_str()),
+        ("You", "lunch at noon?")
+    );
     let on_bob = bob.conversation(alice_key).await;
     assert_eq!(on_bob[1].reply.as_ref().expect("quote").author, "Alice");
 
     // The quote follows an edit of the original.
     alice.send(edit(bob_key, question, "lunch at one?"));
-    bob.expect(|event| matches!(event, Event::MessageEdited { .. }).then_some(())).await;
-    assert_eq!(bob.conversation(alice_key).await[1].reply.as_ref().unwrap().text, "lunch at one?");
+    bob.expect(|event| matches!(event, Event::MessageEdited { .. }).then_some(()))
+        .await;
+    assert_eq!(
+        bob.conversation(alice_key).await[1]
+            .reply
+            .as_ref()
+            .unwrap()
+            .text,
+        "lunch at one?"
+    );
 
     // Deleted for everyone: the quote says so and keeps no text.
     alice.send(Command::DeleteMessages {
@@ -139,10 +150,14 @@ async fn a_reply_quotes_the_live_original_in_both_directions() {
         ids: vec![question],
         for_everyone: true,
     });
-    bob.expect(|event| matches!(event, Event::MessagesDeleted { .. }).then_some(())).await;
+    bob.expect(|event| matches!(event, Event::MessagesDeleted { .. }).then_some(()))
+        .await;
     let gone = bob.conversation(alice_key).await;
     let quote = gone[0].reply.as_ref().expect("the reply stays");
-    assert_eq!((quote.state, quote.text.as_str()), (ReplyState::Deleted, ""));
+    assert_eq!(
+        (quote.state, quote.text.as_str()),
+        (ReplyState::Deleted, "")
+    );
 
     // A reply to a message that is gone is refused.
     bob.send(Command::SendReply {

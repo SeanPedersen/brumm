@@ -32,7 +32,11 @@ impl Snapshot {
             Event::IdentityCreated { profile, .. } => self.profile = Some(profile.clone()),
             Event::LoggedOut => *self = Self::default(),
             Event::ContactAdded(contact) => {
-                match self.contacts.iter_mut().find(|known| known.user_key == contact.user_key) {
+                match self
+                    .contacts
+                    .iter_mut()
+                    .find(|known| known.user_key == contact.user_key)
+                {
                     Some(known) => *known = contact.clone(),
                     None => self.contacts.push(contact.clone()),
                 }
@@ -50,7 +54,9 @@ impl Snapshot {
 
     /// The contact added first: whoever paired this profile (a bot's owner).
     pub fn first_contact(&self) -> Option<&ContactView> {
-        self.contacts.iter().min_by_key(|contact| contact.added_at_ms)
+        self.contacts
+            .iter()
+            .min_by_key(|contact| contact.added_at_ms)
     }
 }
 

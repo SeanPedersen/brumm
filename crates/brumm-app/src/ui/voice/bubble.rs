@@ -133,10 +133,9 @@ impl Layout {
 
     /// Width of the caption row, where the time and ticks may follow.
     pub fn last_row_width(&self) -> f32 {
-        let chip = self
-            .speed
-            .as_ref()
-            .map_or(0.0, |speed| CHIP_GAP + speed.size().x + 2.0 * CHIP_PADDING.x);
+        let chip = self.speed.as_ref().map_or(0.0, |speed| {
+            CHIP_GAP + speed.size().x + 2.0 * CHIP_PADDING.x
+        });
         BUTTON_SIZE + GAP + self.caption.size().x + chip
     }
 
@@ -152,13 +151,21 @@ impl Layout {
         }
 
         let left = button.right() + GAP;
-        let wave = Rect::from_min_size(pos2(left, origin.y + WAVE_TOP), vec2(self.wave_width, WAVE_HEIGHT));
+        let wave = Rect::from_min_size(
+            pos2(left, origin.y + WAVE_TOP),
+            vec2(self.wave_width, WAVE_HEIGHT),
+        );
         let progress = match self.view.play {
             PlayState::Idle => 0.0,
             PlayState::Playing { progress, .. } | PlayState::Paused { progress, .. } => progress,
         };
         let bars = (self.wave_width / BAR_STEP).floor().max(1.0) as usize;
-        let waveform = self.view.info.as_ref().map(|info| info.waveform.as_slice()).unwrap_or_default();
+        let waveform = self
+            .view
+            .info
+            .as_ref()
+            .map(|info| info.waveform.as_slice())
+            .unwrap_or_default();
         for (index, height) in bar_heights(waveform, bars).into_iter().enumerate() {
             let x = wave.left() + index as f32 * BAR_STEP;
             let bar_height = BAR_MIN_HEIGHT + height * (WAVE_HEIGHT - BAR_MIN_HEIGHT);
@@ -167,7 +174,11 @@ impl Layout {
                 pos2(x + BAR_WIDTH, wave.bottom()),
             );
             let played = (index as f32 + 0.5) / bars as f32 <= progress;
-            let color = if played { colors.played } else { colors.unplayed };
+            let color = if played {
+                colors.played
+            } else {
+                colors.unplayed
+            };
             painter.rect_filled(bar, BAR_WIDTH / 2.0, color);
         }
 
@@ -176,14 +187,21 @@ impl Layout {
         painter.galley(caption_rect.min, self.caption, colors.caption);
         let speed = self.speed.map(|galley| {
             let chip = Rect::from_min_size(
-                pos2(caption_rect.right() + CHIP_GAP, caption_rect.top() - CHIP_PADDING.y),
+                pos2(
+                    caption_rect.right() + CHIP_GAP,
+                    caption_rect.top() - CHIP_PADDING.y,
+                ),
                 galley.size() + 2.0 * CHIP_PADDING,
             );
             painter.rect_filled(chip, CHIP_RADIUS, colors.unplayed);
             painter.galley(chip.min + CHIP_PADDING, galley, colors.caption);
             chip
         });
-        Hit { button, wave, speed }
+        Hit {
+            button,
+            wave,
+            speed,
+        }
     }
 }
 
@@ -196,7 +214,9 @@ fn bar_heights(waveform: &[u8], bars: usize) -> Vec<f32> {
     (0..bars)
         .map(|bar| {
             let start = bar * waveform.len() / bars;
-            let end = ((bar + 1) * waveform.len() / bars).max(start + 1).min(waveform.len());
+            let end = ((bar + 1) * waveform.len() / bars)
+                .max(start + 1)
+                .min(waveform.len());
             let loudest = waveform[start.min(waveform.len() - 1)..end]
                 .iter()
                 .copied()
@@ -213,7 +233,9 @@ mod tests {
 
     #[test]
     fn bars_take_the_loudest_value_of_their_stretch() {
-        let waveform: Vec<u8> = (0..100).map(|index| if index == 42 { 255 } else { 0 }).collect();
+        let waveform: Vec<u8> = (0..100)
+            .map(|index| if index == 42 { 255 } else { 0 })
+            .collect();
         let bars = bar_heights(&waveform, 10);
         assert_eq!(bars.len(), 10);
         assert_eq!(bars[4], 1.0);

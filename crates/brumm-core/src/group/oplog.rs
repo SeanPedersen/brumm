@@ -476,7 +476,11 @@ mod tests {
 
     #[test]
     fn create_add_promote_kick() {
-        let (owner, bob, cara) = (TestUser::new("Owner"), TestUser::new("Bob"), TestUser::new("Cara"));
+        let (owner, bob, cara) = (
+            TestUser::new("Owner"),
+            TestUser::new("Bob"),
+            TestUser::new("Cara"),
+        );
         let mut log = Log::new(&owner);
         log.add(&owner, &bob);
         log.add(&owner, &cara);
@@ -494,7 +498,12 @@ mod tests {
         log.push(&bob, OpKind::Remove { user: owner.key() });
         assert!(log.state().is_member(&owner.key()));
         log.add(&bob, &cara);
-        log.push(&cara, OpKind::Rename { name: "Mine".into() });
+        log.push(
+            &cara,
+            OpKind::Rename {
+                name: "Mine".into(),
+            },
+        );
         assert_eq!(log.state().name, "Chess club");
         // Only the owner switches announcement mode.
         log.push(&bob, OpKind::SetAnnouncement(true));
@@ -515,9 +524,11 @@ mod tests {
         // Concurrent ops on the same heads by several members.
         let heads = log.state().heads;
         for user in &users[..3] {
-            log.ops.push(user.op(log.group, heads.clone(), OpKind::Leave));
+            log.ops
+                .push(user.op(log.group, heads.clone(), OpKind::Leave));
         }
-        log.ops.push(users[3].op(log.group, heads, OpKind::Rename { name: "x".into() }));
+        log.ops
+            .push(users[3].op(log.group, heads, OpKind::Rename { name: "x".into() }));
         let expected = log.state();
         let mut rng = rand::rng();
         for _ in 0..20 {
@@ -532,27 +543,46 @@ mod tests {
 
     #[test]
     fn a_demotion_beats_the_racing_kick_by_that_admin() {
-        let (owner, admin, member) = (TestUser::new("Owner"), TestUser::new("Admin"), TestUser::new("Member"));
+        let (owner, admin, member) = (
+            TestUser::new("Owner"),
+            TestUser::new("Admin"),
+            TestUser::new("Member"),
+        );
         let mut log = Log::new(&owner);
         log.add(&owner, &admin);
         log.add(&owner, &member);
         log.set_admin(&owner, &admin, true);
         let heads = log.state().heads;
-        let demote = owner.op(log.group, heads.clone(), OpKind::SetRole { user: admin.key(), admin: false });
+        let demote = owner.op(
+            log.group,
+            heads.clone(),
+            OpKind::SetRole {
+                user: admin.key(),
+                admin: false,
+            },
+        );
         let kick = admin.op(log.group, heads, OpKind::Remove { user: member.key() });
         log.ops.push(kick.clone());
         log.ops.push(demote);
         let folded = fold(log.group, None, &log.ops);
         assert!(folded.state.is_member(&member.key()));
         assert_eq!(folded.state.role(&admin.key()), Some(Role::Member));
-        let kick_result = folded.order.iter().find(|op| op.hash == kick.hash()).unwrap();
+        let kick_result = folded
+            .order
+            .iter()
+            .find(|op| op.hash == kick.hash())
+            .unwrap();
         assert_eq!(kick_result.change, None);
     }
 
     #[test]
     fn the_owner_leaving_hands_over_to_the_first_admin_else_the_oldest_member() {
         // With admins: the earliest promoted wins, not the earliest joined.
-        let (owner, early, late) = (TestUser::new("Owner"), TestUser::new("Early"), TestUser::new("Late"));
+        let (owner, early, late) = (
+            TestUser::new("Owner"),
+            TestUser::new("Early"),
+            TestUser::new("Late"),
+        );
         let mut log = Log::new(&owner);
         log.add(&owner, &early);
         log.add(&owner, &late);
@@ -604,7 +634,11 @@ mod tests {
         assert!(folded.state.is_member(&bob.key()));
 
         let mut state = log.state();
-        let rename = owner.op(log.group, state.heads.clone(), OpKind::Rename { name: "n".into() });
+        let rename = owner.op(
+            log.group,
+            state.heads.clone(),
+            OpKind::Rename { name: "n".into() },
+        );
         assert!(extend(&mut state, &rename).is_some());
         log.ops.push(rename);
         assert_eq!(state, log.state());

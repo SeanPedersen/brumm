@@ -264,12 +264,18 @@ pub fn begin_frame(ctx: &egui::Context) {
 pub fn observe_input(ctx: &egui::Context) {
     let observed = ctx.input(|input| {
         let events = &input.raw.events;
-        if events.iter().any(|event| matches!(event, egui::Event::Touch { .. })) {
+        if events
+            .iter()
+            .any(|event| matches!(event, egui::Event::Touch { .. }))
+        {
             return Some(true);
         }
         let mouse_used = !input.any_touches()
             && events.iter().any(|event| {
-                matches!(event, egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. })
+                matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. }
+                )
             });
         mouse_used.then_some(false)
     });
@@ -281,6 +287,5 @@ pub fn observe_input(ctx: &egui::Context) {
 /// True while the user works with fingers: a phone browser (coarse pointer) or the latest
 /// input was a touch.
 pub fn is_touch_device(ctx: &egui::Context) -> bool {
-    imp::coarse_pointer()
-        || ctx.data(|data| data.get_temp(last_input_touch_id()).unwrap_or(false))
+    imp::coarse_pointer() || ctx.data(|data| data.get_temp(last_input_touch_id()).unwrap_or(false))
 }

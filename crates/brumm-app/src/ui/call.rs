@@ -126,7 +126,11 @@ pub fn show_bar(
         )
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(status(&call, &name, now_ms)).size(15.0).strong());
+                ui.label(
+                    egui::RichText::new(status(&call, &name, now_ms))
+                        .size(15.0)
+                        .strong(),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     buttons(ui, &call, commands);
                     if SoundUi::SUPPORTED && settings_button(ui) {
@@ -187,8 +191,7 @@ fn round_button(
     icon: fn(&Painter, Rect, Color32),
     tip: &str,
 ) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::splat(ROUND_BUTTON_SIZE), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(ROUND_BUTTON_SIZE), Sense::click());
     let fill = if response.hovered() {
         ui.set_cursor_icon(egui::CursorIcon::PointingHand);
         fill.gamma_multiply(HOVER_GAIN)
@@ -209,7 +212,11 @@ fn settings_button(ui: &mut egui::Ui) -> bool {
     if hovered {
         ui.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let color = if hovered { theme::TEXT } else { theme::MUTED_TEXT_ON_SELECTED };
+    let color = if hovered {
+        theme::TEXT
+    } else {
+        theme::MUTED_TEXT_ON_SELECTED
+    };
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(ROUND_ICON_SIZE));
     icons::cog(ui.painter(), icon, color);
     response.on_hover_text("Sound settings").clicked()
@@ -217,8 +224,7 @@ fn settings_button(ui: &mut egui::Ui) -> bool {
 
 /// Phone button in a contact's chat header; `true` when clicked.
 pub fn header_button(ui: &mut egui::Ui) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::splat(HEADER_BUTTON_SIZE), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(HEADER_BUTTON_SIZE), Sense::click());
     let hovered = response.hovered();
     if hovered {
         ui.painter()
@@ -314,12 +320,24 @@ mod tests {
 
     #[test]
     fn missed_calls_read_the_same_for_every_reason() {
-        for outcome in [CallOutcome::Cancelled, CallOutcome::NoAnswer, CallOutcome::Busy] {
+        for outcome in [
+            CallOutcome::Cancelled,
+            CallOutcome::NoAnswer,
+            CallOutcome::Busy,
+        ] {
             assert_eq!(line_text(Direction::Incoming, outcome), "Missed call");
         }
-        assert_eq!(line_text(Direction::Outgoing, CallOutcome::NoAnswer), "No answer");
         assert_eq!(
-            line_text(Direction::Outgoing, CallOutcome::Completed { duration_ms: 61_000 }),
+            line_text(Direction::Outgoing, CallOutcome::NoAnswer),
+            "No answer"
+        );
+        assert_eq!(
+            line_text(
+                Direction::Outgoing,
+                CallOutcome::Completed {
+                    duration_ms: 61_000
+                }
+            ),
             "Outgoing call · 1:01"
         );
     }

@@ -190,8 +190,8 @@ impl Transport {
                     self.inbound.clone(),
                     self.calls.clone(),
                 )
-                    .await
-                    .map_err(|err| format!("{err:#}"))
+                .await
+                .map_err(|err| format!("{err:#}"))
             })
             .await;
         match bound {
@@ -254,9 +254,10 @@ impl Transport {
     /// the call token. Fails unless the caller takes it.
     pub async fn dial_call(&self, device: EndpointId, hello: &MediaHello) -> Result<Connection> {
         let bound = self.bound().await?;
-        let connection = time::timeout(CONNECT_TIMEOUT, bound.endpoint().connect(device, CALL_ALPN))
-            .await
-            .context("connect timed out")??;
+        let connection =
+            time::timeout(CONNECT_TIMEOUT, bound.endpoint().connect(device, CALL_ALPN))
+                .await
+                .context("connect timed out")??;
         let handshake = async {
             let (mut send, mut recv) = connection.open_bi().await?;
             send.write_all(&wire::encode(hello)).await?;
@@ -266,7 +267,10 @@ impl Transport {
         let answer = time::timeout(REQUEST_TIMEOUT, handshake)
             .await
             .context("call handshake timed out")??;
-        anyhow::ensure!(answer == [HELLO_ACCEPTED], "the caller refused the connection");
+        anyhow::ensure!(
+            answer == [HELLO_ACCEPTED],
+            "the caller refused the connection"
+        );
         Ok(connection)
     }
 

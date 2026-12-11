@@ -125,7 +125,9 @@ impl Node {
         };
         active.call.muted = muted;
         if let Some(media) = &active.media {
-            media.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
+            media
+                .muted
+                .store(muted, std::sync::atomic::Ordering::Relaxed);
         }
         self.run_call(Vec::new())
     }
@@ -175,7 +177,14 @@ impl Node {
         match &self.call {
             Some(active) if active.call.id == id => return Ok(true),
             Some(_) => {
-                self.send_call_signal(device, CallSignal::Decline { call: id, busy: true }, false)?;
+                self.send_call_signal(
+                    device,
+                    CallSignal::Decline {
+                        call: id,
+                        busy: true,
+                    },
+                    false,
+                )?;
                 return Ok(true);
             }
             None => {}
@@ -205,7 +214,11 @@ impl Node {
         self.run_call(effects)
     }
 
-    pub(super) fn finish_call_dial(&mut self, id: CallId, result: Result<Connection>) -> Result<()> {
+    pub(super) fn finish_call_dial(
+        &mut self,
+        id: CallId,
+        result: Result<Connection>,
+    ) -> Result<()> {
         let now = now_ms();
         let Some(active) = self.call.as_mut().filter(|active| active.call.id == id) else {
             if let Ok(connection) = result {
@@ -289,7 +302,9 @@ impl Node {
         };
         for effect in effects {
             match effect {
-                Effect::Signal { device, signal } => self.send_call_signal(device, signal, false)?,
+                Effect::Signal { device, signal } => {
+                    self.send_call_signal(device, signal, false)?
+                }
                 Effect::Dial { device } => self.dial_call(device)?,
                 Effect::StopMedia => {
                     if let Some(active) = self.call.as_mut() {
@@ -326,7 +341,12 @@ impl Node {
         }
     }
 
-    fn send_call_signal(&mut self, device: DeviceKey, signal: CallSignal, retried: bool) -> Result<()> {
+    fn send_call_signal(
+        &mut self,
+        device: DeviceKey,
+        signal: CallSignal,
+        retried: bool,
+    ) -> Result<()> {
         let device = EndpointId::from_bytes(&device)?;
         let Some(entry) = self.store.device_entry(&device)? else {
             return Ok(());
@@ -351,7 +371,9 @@ impl Node {
     }
 
     fn dial_call(&mut self, device: DeviceKey) -> Result<()> {
-        let Some(active) = &self.call else { return Ok(()) };
+        let Some(active) = &self.call else {
+            return Ok(());
+        };
         let hello = MediaHello {
             call: active.call.id,
             token: active.call.token,
@@ -402,7 +424,9 @@ impl Node {
 
     /// Caller: the call's line in the chat, sent like a message under the call id.
     fn record_call(&mut self, outcome: crate::wire::CallOutcome) -> Result<()> {
-        let Some(active) = &self.call else { return Ok(()) };
+        let Some(active) = &self.call else {
+            return Ok(());
+        };
         let message = ChatMessage {
             id: active.call.id,
             sent_at_ms: active.call.started_ms,
