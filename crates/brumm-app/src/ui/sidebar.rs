@@ -18,6 +18,8 @@ const TOP_BAR_PAD_X: i8 = 4;
 const TOP_BAR_PAD_Y: i8 = 8;
 /// Gap between a side button and the search pill.
 const TOP_BAR_GAP: f32 = 4.0;
+/// Fixed width of the ☰ menu: wide enough for the profile header, no wider.
+const MAIN_MENU_WIDTH: f32 = 240.0;
 /// Hit target for the menu, add, and close glyphs. Clamped so theme button padding
 /// cannot widen the slot and leave a band of empty space beside the pill.
 const TOP_BAR_BUTTON: f32 = 28.0;
@@ -333,7 +335,7 @@ fn paint_snippet(
     );
 }
 
-/// Top right of the menu: compare it across devices to see they run the same build.
+/// Bottom right of the menu: compare it across devices to see they run the same build.
 fn version_label(ui: &mut egui::Ui) {
     ui.label(
         egui::RichText::new(crate::version::LABEL)
@@ -352,10 +354,7 @@ fn menu_button(
     egui::menu::MenuButton::from_button(icon_button_widget("☰", 18.0, theme::MUTED_TEXT)).ui(
         ui,
         |ui| {
-            ui.set_min_width(220.0);
-            if state.profile.is_none() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), version_label);
-            }
+            ui.set_width(MAIN_MENU_WIDTH);
             if let Some(profile) = &state.profile {
                 ui.horizontal(|ui| {
                     avatar::show(
@@ -366,7 +365,10 @@ fn menu_button(
                         state.avatars.get(&profile.user_key),
                     );
                     ui.vertical(|ui| {
-                        ui.strong(&profile.display_name);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&profile.display_name).strong())
+                                .truncate(),
+                        );
                         ui.label(
                             egui::RichText::new(&profile.fingerprint)
                                 .monospace()
@@ -377,7 +379,6 @@ fn menu_button(
                             "Your fingerprint — compare it with contacts to verify each other",
                         );
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), version_label);
                 });
                 ui.separator();
             }
@@ -423,6 +424,7 @@ fn menu_button(
                 view.logout.confirm_open = true;
                 ui.close();
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), version_label);
         },
     );
 }

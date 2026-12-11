@@ -1,4 +1,4 @@
-//! The version shown at the top right of the ☰ menu: crate version plus the build id from
+//! The version shown at the bottom right of the ☰ menu: crate version plus the build id from
 //! `build.rs`, so every device (desktop, browser) can be checked to run the same build.
 
 /// Compared with the deployed `version.txt` by the browser tab (`page.rs`).

@@ -90,7 +90,7 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   visible, the app sends `Command::Resume` (core: `Mailbox::reconnect` drops and reopens the relay sockets and re-subscribes the
   inbox from `mailbox_since`, then flushes the outbox). Needed because nostr-sdk does not ping WebSockets in wasm: a suspended
   phone tab kept dead sockets and only got letters once the sender reached it directly. The same check fetches `version.txt` and
-  reloads the tab when the deployed build differs. **Build id** (`build.rs`): `<commit count>-<short hash>`, shown at the top right
+  reloads the tab when the deployed build differs. **Build id** (`build.rs`): `<commit count>-<short hash>`, shown at the bottom right
   of the ☰ menu (`version.rs`); `deploy.sh` passes the same id and writes `version.txt`. Not on the web yet:
   clipboard file paste, system color emoji. Core code uses `n0_future::{task::spawn, time}` (tokio natively,
   setTimeout/spawn_local in wasm), never `tokio::spawn` / `tokio::time` / `std::time::Instant`.
