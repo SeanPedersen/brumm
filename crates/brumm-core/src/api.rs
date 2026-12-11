@@ -228,6 +228,10 @@ pub enum Command {
         call: CallId,
         muted: bool,
     },
+    /// Registers or disables direct-message alerts for this installation.
+    RegisterPush {
+        token: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

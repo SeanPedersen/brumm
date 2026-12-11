@@ -219,6 +219,10 @@ impl Node {
             } => self.load_members(group, query, offset, limit),
             Command::RefreshGroupKeys { group } => self.refresh_group_keys(&group),
             Command::Resume => self.resume(),
+            #[cfg(not(target_family = "wasm"))]
+            Command::RegisterPush { token } => self.register_push(token).await,
+            #[cfg(target_family = "wasm")]
+            Command::RegisterPush { .. } => Ok(()),
         }
     }
 

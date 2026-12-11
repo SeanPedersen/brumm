@@ -12,6 +12,9 @@
 //! - [`groups`]: group chats (op log, epochs, gossip, catch-up), SPEC.md §14
 //! - [`calls`]: voice calls (signalling, media connection, call lines), SPEC.md §16
 
+#[cfg(not(target_family = "wasm"))]
+mod push;
+
 mod calls;
 pub use calls::CallTiming;
 mod commands;
@@ -82,6 +85,8 @@ pub struct NodeConfig {
     /// Microphone and speaker for voice calls; `None` where calls are not supported yet.
     pub call_audio: Option<Arc<dyn CallAudio>>,
     pub call_timing: CallTiming,
+    #[cfg(not(target_family = "wasm"))]
+    pub push_gateway: Option<crate::push::Gateway>,
 }
 
 impl NodeConfig {
@@ -95,6 +100,8 @@ impl NodeConfig {
             group_timing: GroupTiming::default(),
             call_audio: None,
             call_timing: CallTiming::default(),
+            #[cfg(not(target_family = "wasm"))]
+            push_gateway: crate::push::Gateway::configured(),
         }
     }
 }
@@ -332,6 +339,8 @@ struct Node {
     call: Option<calls::ActiveCall>,
     call_audio: Option<Arc<dyn CallAudio>>,
     call_timing: CallTiming,
+    #[cfg(not(target_family = "wasm"))]
+    push_gateway: Option<crate::push::Gateway>,
     calls_tx: mpsc::Sender<InboundCall>,
     calls_rx: mpsc::Receiver<InboundCall>,
 }
@@ -350,6 +359,10 @@ impl Node {
         node.group_timing = config.group_timing;
         node.call_audio = config.call_audio.clone();
         node.call_timing = config.call_timing;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            node.push_gateway = config.push_gateway.clone();
+        }
         Ok(node)
     }
 
@@ -401,6 +414,8 @@ impl Node {
             call: None,
             call_audio: None,
             call_timing: CallTiming::default(),
+            #[cfg(not(target_family = "wasm"))]
+            push_gateway: None,
             calls_tx,
             calls_rx,
         }

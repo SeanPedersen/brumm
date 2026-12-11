@@ -1,0 +1,25 @@
+[package]
+name = "brumm-ios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+bindings = ["uniffi/cli"]
+
+[[bin]]
+name = "brumm-swift-bindings"
+path = "src/bindings.rs"
+required-features = ["bindings"]
+
+[dependencies]
+brumm-core.workspace = true
+brumm-host.workspace = true
+serde_json = "1"
+tokio.workspace = true
+thiserror.workspace = true
+uniffi = "0.31"

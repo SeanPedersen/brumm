@@ -28,6 +28,10 @@ blake3.workspace = true
 data-encoding.workspace = true
 tracing.workspace = true
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+serde_json = "1"
+
 # Browser build (#2): entropy comes from `crypto.getRandomValues`. Two getrandom
 # majors are in the wasm tree (0.2 via ring, 0.4 via the rest); each needs its JS backend.
 [target.'cfg(target_family = "wasm")'.dependencies]

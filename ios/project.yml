@@ -1,0 +1,48 @@
+name: Brumm
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  Brumm:
+    type: application
+    platform: iOS
+    scheme:
+      testTargets: [BrummUITests]
+    sources:
+      - Brumm
+      - Generated/brumm_ios.swift
+      - Generated/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.seanpedersen.brumm
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: F8G5J99DRV
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": BrummPush.entitlements
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect directly to Brumm devices on your local network."
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Generated"
+        OTHER_SWIFT_FLAGS: "-Xcc -fmodule-map-file=$(SRCROOT)/Generated/brumm_iosFFI.modulemap"
+        ARCHS: arm64
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/Generated/aarch64-apple-ios-sim"
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/Generated/aarch64-apple-ios"
+        OTHER_LDFLAGS: "-lbrumm_ios -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -lresolv"
+      configs:
+        Debug:
+          BRUMM_APS_ENVIRONMENT: development
+        Release:
+          BRUMM_APS_ENVIRONMENT: production
+  BrummUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [BrummUITests]
+    dependencies:
+      - target: Brumm
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.seanpedersen.brumm.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: Brumm

@@ -1,0 +1,30 @@
+# Brumm direct-message push
+
+The optional gateway sends a generic APNs alert after a configured native sender successfully posts a direct chat message to an iOS device's Nostr mailbox. It receives signed requests, recipient inbox keys, stable delivery hashes, APNs tokens, and recipient-scoped hashes of authorized sender inbox keys. It does not receive messages or their decryption keys. The gateway can correlate requests with sender inbox keys and recipient activity. HTTP and reverse-proxy logs should exclude request bodies.
+
+## Run the development gateway
+
+Build with `cargo build --locked --release -p brumm-push`. Run the binary on a host with a persistent, private data directory. Expose `/v1/push` over HTTPS through a reverse proxy, forward only that route to the loopback listener, and apply an IP request limit at the proxy. Use separate gateway instances and databases for development and production.
+
+Set these variables in the service environment.
+
+| Variable | Development value |
+| --- | --- |
+| `BRUMM_PUSH_URL` | Full public HTTPS URL ending in `/v1/push` |
+| `BRUMM_PUSH_DB` | Private, persistent path to the registration database |
+| `BRUMM_PUSH_BIND` | Defaults to `127.0.0.1:8080` |
+| `APNS_ENVIRONMENT` | `development` |
+| `APNS_TEAM_ID` | `F8G5J99DRV` |
+| `APNS_TOPIC` | `io.github.seanpedersen.brumm` |
+| `APNS_KEY_ID` | Key identifier from the Apple Developer portal |
+| `APNS_KEY_PATH` | Path to the APNs `.p8` private key, readable by the service user |
+
+Treat the database like credentials because it holds device tokens. Use a restrictive umask and keep the APNs key out of the repo.
+
+## Test on a physical iPhone
+
+1. Enable Push Notifications on the Apple App ID and sign the iOS app for development. Build with `BRUMM_PUSH_URL=https://your-host/v1/push ios/build.sh device`.
+2. Run an updated desktop Brumm with the identical `BRUMM_PUSH_URL` in its process environment. Use a separate Brumm identity that is a contact of the iPhone. The gateway currently handles new direct chat messages only.
+3. On the iPhone, open Brumm, tap the bell, and allow notifications. After linking, reopen once with the contact and its current device list present. Lock the phone or quit Brumm.
+4. Send a message from the desktop contact. Verify one generic alert appears, then tap it and verify Brumm syncs the message. Disable notifications in iOS Settings and verify reopening still syncs.
+5. For TestFlight, use the Release entitlement and a production APNs gateway. Repeat the test against that build.

@@ -25,3 +25,6 @@ pub mod wire;
 #[cfg(target_family = "wasm")]
 #[doc(hidden)]
 pub use universal_time as __universal_time;
+
+#[cfg(not(target_family = "wasm"))]
+pub mod push;

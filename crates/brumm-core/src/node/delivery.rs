@@ -333,6 +333,13 @@ impl Node {
         let Some(entry) = self.store.device_entry(&device)? else {
             return Ok(());
         };
+        #[cfg(not(target_family = "wasm"))]
+        let alert = entry.label.eq_ignore_ascii_case("ios").then(|| {
+            self.mailbox_alert(&device, &envelope_id, &entry.mailbox.inbox_key)
+                .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))
+                .ok()
+                .flatten()
+        }).flatten();
         if !self.mailboxing.insert((device, envelope_id)) {
             return Ok(());
         }
@@ -340,6 +347,13 @@ impl Node {
         let outcomes = self.outcomes_tx.clone();
         n0_future::task::spawn(async move {
             let result = mailbox.post(&entry.mailbox, from, item.sealed).await;
+            #[cfg(not(target_family = "wasm"))]
+            if result.is_ok()
+                && let Some((gateway, event)) = alert
+                && let Err(error) = gateway.post(event).await
+            {
+                tracing::debug!(%error, "could not request push alert");
+            }
             let _ = outcomes.send(Outcome::Mailboxed {
                 device,
                 envelope_id,
