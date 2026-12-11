@@ -17,6 +17,6 @@ pub mod mirror;
 pub mod policy;
 
 pub use client::{Client, Handle, Outgoing, Page};
-pub use lock::ProfileLock;
+pub use lock::{POLL_INTERVAL as LOCK_POLL_INTERVAL, ProfileLock};
 pub use mirror::Snapshot;
 pub use policy::Policy;
