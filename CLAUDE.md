@@ -120,7 +120,7 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   the chat full-screen with a ← back arrow in its header. In-chat search shows its results in the list pane; picking a hit returns to the chat.
   In the browser, opening a chat pushes a history entry and `popstate` closes it (`history.rs`), so the back gesture works; the arrow calls
   `history.back()`. Desktop has no history and closes directly. `index.html` uses `viewport-fit=cover`, `100dvh` and safe-area padding.
-  The composer has a round send button (desktop and phone); on touch devices Enter inserts a newline
+  The composer has a bare send icon (Telegram style) whose hit area is the whole strip right of the pill, full row height; on touch devices Enter inserts a newline
   and only the button sends. On the web the send button is backed by a transparent DOM overlay (`touch.rs`) that swallows the press, because a tap on the canvas blurs the hidden text input and closes the on-screen keyboard. On the web the body is sized to `visualViewport`, so the on-screen keyboard pushes the chat up (iOS overlays it otherwise).
   **Touch is decided by the input** (`touch::is_touch_device(ctx)`): the browser's `(pointer: coarse)`, or the latest input was an
   `Event::Touch` (`touch::observe_input`, kept in egui temp data; mouse motion/wheel with no finger down switches back). So a native build

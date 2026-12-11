@@ -1,5 +1,6 @@
 //! Message composer: attach button, a one-line pill that grows with its content (Shift+Enter adds
-//! a line), an emoji picker and a round send button. Enter sends too, except on touch devices.
+//! a line), an emoji picker and a send icon whose hit area is the whole strip right of the pill
+//! (easy to hit with a thumb). Enter sends too, except on touch devices.
 //! A draft over the text limit is kept and not sent; a notice above the pill says why.
 //! Editing a sent message reuses the pill (see `editing.rs`): a banner above it, a check mark as
 //! the button, Enter saves, Esc cancels. ↑ in an empty composer edits the last own text message.
@@ -11,7 +12,7 @@ use brumm_core::{
     wire::{MAX_TEXT_BYTES, MessageId},
 };
 use egui::{
-    Color32, Rect, Sense, Vec2,
+    Rect, Sense, Vec2,
     text::{CCursor, CCursorRange},
 };
 
@@ -32,8 +33,9 @@ const PILL_MAX_TEXT_HEIGHT: f32 = 140.0;
 const ATTACH_BUTTON_WIDTH: f32 = ICON_SIZE;
 const ATTACH_GAP: f32 = 6.0;
 const ICON_SIZE: f32 = 24.0;
-const SEND_BUTTON_SIZE: f32 = 40.0;
-const SEND_ICON_SIZE: f32 = 20.0;
+/// Same width as the microphone it alternates with, so the pill does not jump.
+const SEND_COLUMN_WIDTH: f32 = 40.0;
+const SEND_ICON_SIZE: f32 = 24.0;
 const EMOJI_BUTTON_SIZE: f32 = 32.0;
 
 pub struct Composer<'a> {
@@ -172,8 +174,9 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
                     }
                 }
                 None => {
-                    send_clicked = send_button(ui, input_id, sendable, editing.is_some());
+                    let column = reserve_send_column(ui);
                     pill(ui, input_id, draft);
+                    send_clicked = send_button(ui, input_id, column, sendable, editing.is_some());
                 }
             },
         );
@@ -339,36 +342,56 @@ fn attach_button(ui: &mut egui::Ui) -> bool {
     response.on_hover_text("Send a file").clicked()
 }
 
-/// Round send button: accent-filled once there is text to send. Clicking keeps the input
-/// focused, so the on-screen keyboard stays open on phones.
 /// The core refuses empty or over-limit text; checking first keeps the draft instead of losing it.
 fn is_sendable(trimmed_len: usize) -> bool {
     trimmed_len > 0 && trimmed_len <= MAX_TEXT_BYTES
 }
 
-fn send_button(ui: &mut egui::Ui, input_id: egui::Id, active: bool, saving_edit: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(SEND_BUTTON_SIZE), Sense::click());
-    touch::send_button_at(ui.ctx(), rect);
+/// Reserves the send column right of the pill. Its hit area is only known once the pill (which
+/// grows with its lines) is laid out, see `send_button`.
+fn reserve_send_column(ui: &mut egui::Ui) -> Rect {
+    ui.allocate_exact_size(Vec2::new(SEND_COLUMN_WIDTH, PILL_MIN_HEIGHT), Sense::hover())
+        .0
+}
+
+/// Bare send icon (Telegram style), accent-colored once there is text to send. The click target is
+/// the reserved column widened over the gap to the pill and stretched to the row's full height.
+/// Clicking keeps the input focused, so the on-screen keyboard stays open on phones.
+fn send_button(
+    ui: &mut egui::Ui,
+    input_id: egui::Id,
+    column: Rect,
+    active: bool,
+    saving_edit: bool,
+) -> bool {
+    let row = ui.min_rect();
+    let hit = Rect::from_x_y_ranges(column.min.x - ATTACH_GAP..=column.max.x, row.y_range());
+    let response = ui.interact(hit, input_id.with("send"), Sense::click());
+    touch::send_button_at(ui.ctx(), hit);
     // Pressing the button must not move keyboard focus to it (or the keyboard would close).
     // On touch devices the tap never reaches egui: a DOM overlay takes it (see `touch.rs`).
     let tapped = touch::take_send_tap();
     if response.is_pointer_button_down_on() || response.clicked() || tapped {
         ui.memory_mut(|memory| memory.request_focus(input_id));
     }
-    let (fill, icon_color) = match (active, response.hovered()) {
-        (true, true) => (theme::ACCENT_HOVER, Color32::WHITE),
-        (true, false) => (theme::ACCENT, Color32::WHITE),
-        (false, _) => (Color32::TRANSPARENT, theme::MUTED_TEXT),
+    let icon_color = match (active, response.hovered()) {
+        (true, true) => theme::ACCENT_LIGHT,
+        (true, false) => theme::ACCENT,
+        (false, _) => theme::MUTED_TEXT,
     };
-    ui.painter()
-        .circle_filled(rect.center(), SEND_BUTTON_SIZE / 2.0, fill);
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(SEND_ICON_SIZE));
+    // Centered on the row like the attach and emoji icons, also while the pill grows.
+    let icon_center = egui::pos2(column.center().x, row.center().y);
+    let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(SEND_ICON_SIZE));
     if saving_edit {
         icons::check(ui.painter(), icon_rect, icon_color);
     } else {
         icons::send_plane(ui.painter(), icon_rect, icon_color);
     }
-    (response.clicked() || tapped) && active
+    let sent = (response.clicked() || tapped) && active;
+    if active {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    sent
 }
 
 #[cfg(test)]

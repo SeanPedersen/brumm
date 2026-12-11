@@ -73,13 +73,13 @@ pub fn paperclip(painter: &Painter, rect: Rect, color: Color32) {
     Canvas::new(painter, rect, color).polyline(&path);
 }
 
-/// Paper plane: outline plus the fold line from the cockpit to the tip.
+/// Paper plane flying right: a notched arrowhead plus the fold line from the notch toward the tip.
 pub fn send_plane(painter: &Painter, rect: Rect, color: Color32) {
     let canvas = Canvas::new(painter, rect, color);
-    let tip = Pos2::new(21.0, 3.0);
-    let fold = Pos2::new(10.0, 13.5);
-    canvas.polyline(&[tip, Pos2::new(3.0, 10.5), fold, Pos2::new(13.5, 21.0), tip]);
-    canvas.polyline(&[fold, tip]);
+    let tip = Pos2::new(21.5, 12.0);
+    let notch = Pos2::new(7.0, 12.0);
+    canvas.polyline(&[tip, Pos2::new(3.0, 3.5), notch, Pos2::new(3.0, 20.5), tip]);
+    canvas.polyline(&[notch, Pos2::new(13.0, 12.0)]);
 }
 
 /// Pencil: a tilted body with its tip at the lower left.
