@@ -442,7 +442,8 @@ is public: never commit host names, paths or keys. Caching: trunk-hashed assets 
 since Cloudflare rewrites `no-cache` on `.js`), so a new UI never meets an old worker.
 `index.html` passes Rust's default wasm features to `wasm-opt` (`data-wasm-opt-params`);
 without them it rejects the bulk-memory ops that current rustc emits.
-Data dir: `~/.local/share/brumm/profiles/<profile>/` (Linux): `brumm.db`, `window-size`.
+Data dir: `~/.local/share/brumm/profiles/<profile>/` (Linux): `brumm.db`, `window-size`, `brumm.<date>.log`
+(desktop log, `logging.rs`: daily rotation, last 7 kept, same `RUST_LOG` filter as stdout; not removed by Log out).
 
 ## Stack
 Rust 2024 · iroh 1.5 · iroh-gossip · hpke · chacha20poly1305 · eframe/egui 0.37 · pulldown-cmark 0.13 · tokio · rusqlite (bundled) · postcard · ed25519-dalek 3 ·

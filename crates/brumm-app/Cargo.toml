@@ -46,6 +46,8 @@ eframe = { workspace = true, default-features = false, features = [
 ] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+# Daily rotating log file in the profile dir (`logging.rs`).
+tracing-appender = "0.2.5"
 
 # Browser build (#2): egui on a canvas; the core runs in the brumm-worker Web Worker.
 [target.'cfg(target_family = "wasm")'.dependencies]

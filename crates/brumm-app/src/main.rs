@@ -17,6 +17,8 @@ mod web_files;
 mod web_ime;
 
 #[cfg(not(target_family = "wasm"))]
+mod logging;
+#[cfg(not(target_family = "wasm"))]
 mod native;
 #[cfg(target_family = "wasm")]
 mod web;
