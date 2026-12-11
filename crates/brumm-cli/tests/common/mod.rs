@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -23,12 +24,20 @@ pub const NO_RELAY: &str = "ws://127.0.0.1:9";
 pub const POLL: Duration = Duration::from_millis(100);
 pub const PATIENCE: Duration = Duration::from_secs(45);
 
+/// Numbers the names handed out by `unique` in this test process.
+static NEXT_UNIQUE: AtomicU64 = AtomicU64::new(0);
+
+/// A name no other test shares: pid + counter, plus the second so a reused pid never meets the
+/// dirs of an earlier run. Kept short (hex), because the daemon socket lives inside this dir and
+/// macOS caps socket paths at 104 bytes.
 pub fn unique(name: &str) -> String {
-    let nanos = std::time::SystemTime::now()
+    let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_nanos();
-    format!("{name}-{nanos}")
+        .as_secs();
+    let pid = std::process::id();
+    let serial = NEXT_UNIQUE.fetch_add(1, Ordering::Relaxed);
+    format!("{name}-{secs:x}-{pid:x}-{serial:x}")
 }
 
 /// A data root plus the relays its profiles receive on.

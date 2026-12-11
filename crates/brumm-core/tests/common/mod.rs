@@ -4,7 +4,10 @@
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -50,6 +53,22 @@ const DATABASE_FILE: &str = "brumm.db";
 /// Nothing listens here: tests without a mailbox relay get no offline delivery.
 const NO_RELAY: &str = "ws://127.0.0.1:9";
 
+/// Numbers the data dirs of this test process.
+static NEXT_DATA_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A data dir no other node shares: parallel tests use the same names, and the clock alone is
+/// too coarse (microseconds on macOS) to tell them apart. The time keeps a reused pid from
+/// meeting the dirs of an earlier run.
+fn unique_data_dir(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let pid = std::process::id();
+    let serial = NEXT_DATA_DIR.fetch_add(1, Ordering::Relaxed);
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{pid}-{nanos}-{serial}"))
+}
+
 pub struct TestNode {
     pub data_dir: PathBuf,
     relays: Vec<String>,
@@ -70,14 +89,7 @@ impl TestNode {
 
     /// Node whose mailbox lives on `relays`.
     pub fn spawn_with(name: &str, relays: Vec<String>) -> Self {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        Self::spawn_in(
-            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{unique}")),
-            relays,
-        )
+        Self::spawn_in(unique_data_dir(name), relays)
     }
 
     /// Node with its own group settings (e.g. rekeys as blobs at any size).
@@ -87,12 +99,7 @@ impl TestNode {
 
     /// Own group settings and a mailbox on `relays`.
     pub fn spawn_tuned_with(name: &str, relays: Vec<String>, group_timing: GroupTiming) -> Self {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{unique}"));
-        Self::launch(data_dir, relays, group_timing)
+        Self::launch(unique_data_dir(name), relays, group_timing)
     }
 
     pub fn spawn_in(data_dir: PathBuf, relays: Vec<String>) -> Self {

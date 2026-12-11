@@ -150,6 +150,33 @@ fn has_color_table(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn sfnt_with_tables(tags: &[&[u8; 4]]) -> Vec<u8> {
+        let mut bytes = vec![0, 1, 0, 0];
+        bytes.extend(u16::try_from(tags.len()).unwrap().to_be_bytes());
+        bytes.extend([0, 0, 0, 0, 0, 0]);
+        for tag in tags {
+            bytes.extend(tag.as_slice());
+            bytes.extend([0; 12]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn color_table_scan_reads_the_sfnt_directory() {
+        assert!(has_color_table(&sfnt_with_tables(&[b"cmap", b"CBDT"])));
+        assert!(has_color_table(&sfnt_with_tables(&[b"COLR"])));
+        assert!(has_color_table(&sfnt_with_tables(&[b"sbix"])));
+        assert!(!has_color_table(&sfnt_with_tables(&[b"cmap", b"glyf"])));
+        assert!(!has_color_table(&[]));
+    }
+}
+
+/// The fallback problem this module fixes exists with Linux system fonts (DejaVu Sans, Noto Color
+/// Emoji via fontconfig), so these tests read those files and run on Linux only.
+#[cfg(all(test, target_os = "linux"))]
+mod system_font_tests {
     use std::sync::Arc;
 
     use egui::epaint::text::{
@@ -186,17 +213,6 @@ mod tests {
         }
     }
 
-    fn sfnt_with_tables(tags: &[&[u8; 4]]) -> Vec<u8> {
-        let mut bytes = vec![0, 1, 0, 0];
-        bytes.extend(u16::try_from(tags.len()).unwrap().to_be_bytes());
-        bytes.extend([0, 0, 0, 0, 0, 0]);
-        for tag in tags {
-            bytes.extend(tag.as_slice());
-            bytes.extend([0; 12]);
-        }
-        bytes
-    }
-
     fn deja_vu() -> FontData {
         let bytes = std::fs::read(DEJAVU_SANS).expect("DejaVu Sans");
         FontData::from_owned(bytes)
@@ -218,12 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn color_table_scan_reads_the_sfnt_directory() {
-        assert!(has_color_table(&sfnt_with_tables(&[b"cmap", b"CBDT"])));
-        assert!(has_color_table(&sfnt_with_tables(&[b"COLR"])));
-        assert!(has_color_table(&sfnt_with_tables(&[b"sbix"])));
-        assert!(!has_color_table(&sfnt_with_tables(&[b"cmap", b"glyf"])));
-        assert!(!has_color_table(&[]));
+    fn system_emoji_font_has_color_glyphs() {
         let path = emoji_font_path().expect("color emoji font");
         let bytes = std::fs::read(&path).unwrap();
         assert!(has_color_table(&bytes), "{}", path.display());

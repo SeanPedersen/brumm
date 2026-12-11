@@ -1,6 +1,10 @@
 //! End-to-end tests of the async `Client`: real cores on local data dirs, talking over iroh.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use brumm_core::{
     api::{ConversationId, DeliveryStatus},
@@ -12,17 +16,23 @@ use brumm_host::{Client, Outgoing};
 const NO_RELAY: &str = "ws://127.0.0.1:9";
 const TEST_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(45);
+/// Numbers the data dirs of this test process: parallel tests share names, and the clock alone
+/// is too coarse (microseconds on macOS) to tell them apart.
+static NEXT_DATA_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn config(name: &str) -> NodeConfig {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_test_writer()
         .try_init();
-    let unique = std::time::SystemTime::now()
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let data_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("host-{name}-{unique}"));
+    let pid = std::process::id();
+    let serial = NEXT_DATA_DIR.fetch_add(1, Ordering::Relaxed);
+    let data_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("host-{name}-{pid}-{nanos}-{serial}"));
     NodeConfig {
         retry_interval: TEST_RETRY_INTERVAL,
         mailbox_relays: vec![NO_RELAY.to_owned()],
