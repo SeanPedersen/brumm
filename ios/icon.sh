@@ -1,19 +1,20 @@
 #!/bin/zsh
-# Renders the iOS app icon from Brumm's single icon source (crates/brumm-app/assets/icon.svg)
+# Renders the iOS app icon from Brumm's single icon source (crates/brumm-app/assets/icon-1024.png)
 # into ios/Generated/Assets.xcassets. iOS wants one opaque, square 1024 px image and rounds the
-# corners itself, so the SVG's rounded background is squared off and the alpha channel dropped.
-# Needs rsvg-convert and magick (`brew install librsvg imagemagick`). Skips the work while the PNG is newer than the SVG.
+# corners itself (with a larger radius than the source's), so the transparent corners are filled
+# with the background blue and the alpha channel dropped.
+# Needs magick (`brew install imagemagick`). Skips the work while the output is newer than the source.
 set -euo pipefail
 
 cd "${0:A:h}/.."
 readonly ICON_PIXELS=1024
-readonly svg=crates/brumm-app/assets/icon.svg
+readonly source=crates/brumm-app/assets/icon-1024.png
+# Fills the corners that iOS's own mask cuts away anyway.
+readonly CORNER_FILL='#1e75e6'
 readonly iconset=ios/Generated/Assets.xcassets/AppIcon.appiconset
 readonly png="$iconset/AppIcon.png"
 
-for tool in rsvg-convert magick; do
-    command -v $tool >/dev/null || { print -u2 "$tool missing: brew install librsvg imagemagick"; exit 1; }
-done
+command -v magick >/dev/null || { print -u2 'magick missing: brew install imagemagick'; exit 1; }
 mkdir -p "$iconset"
 print '{ "info": { "author": "xcode", "version": 1 } }' > ios/Generated/Assets.xcassets/Contents.json
 cat > "$iconset/Contents.json" <<'JSON'
@@ -22,9 +23,7 @@ cat > "$iconset/Contents.json" <<'JSON'
   "info": { "author": "xcode", "version": 1 }
 }
 JSON
-[[ -f "$png" && "$png" -nt "$svg" ]] && exit 0
+[[ -f "$png" && "$png" -nt "$source" ]] && exit 0
 
-# Square corners: the background is the only <rect> with an rx, which would leave transparent corners.
-sed -E 's/(<rect [^>]*) rx="[0-9.]+"/\1/' "$svg" \
-    | rsvg-convert --width "$ICON_PIXELS" --height "$ICON_PIXELS" --format png \
-    | magick png:- -alpha off "PNG24:$png"  # Apple rejects an alpha channel even when fully opaque.
+magick "$source" -resize "${ICON_PIXELS}x${ICON_PIXELS}" -background "$CORNER_FILL" -flatten \
+    -alpha off "PNG24:$png"  # Apple rejects an alpha channel even when fully opaque.

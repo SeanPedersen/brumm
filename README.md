@@ -1,4 +1,4 @@
-# brumm
+# <img src="crates/brumm-app/assets/icon.png" alt="" height="32" align="top"> Brumm
 
 ![brumm desktop client](brumm-desktop.png)
 
@@ -112,7 +112,7 @@ Wayland compositors ignore window icons set by the client: they match the window
 installed `brumm.desktop` and take its `Icon=`. Running straight from `target/` therefore shows the
 generic icon until the entry and icon are installed.
 
-macOS app (`/Applications/Brumm.app`, icon rendered from `icon.svg`; needs `brew install librsvg`):
+macOS app (`/Applications/Brumm.app`, icon rendered from `icon-1024.png`; needs `brew install imagemagick`):
 ```sh
 scripts/mac-build.sh            # builds target/release/brumm (or `scripts/mac-build.sh dist`), bundles, signs ad-hoc, installs
 ```

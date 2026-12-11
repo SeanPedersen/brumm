@@ -4,8 +4,8 @@
 # cargo build → target/macos/Brumm.app (Info.plist, binary, .icns) → ad-hoc signature →
 # copy into the Applications folder. Rerun after code changes to update the installed app.
 #
-# The icon is rendered from crates/brumm-app/assets/icon.svg with rsvg-convert
-# (`brew install librsvg`). The SVG is full-bleed, so it is padded to Apple's icon grid;
+# The icon is rendered from crates/brumm-app/assets/icon-1024.png with ImageMagick
+# (`brew install imagemagick`). The PNG is full-bleed, so it is padded to Apple's icon grid;
 # otherwise it looks larger than every other app in the Dock and Launchpad.
 #
 # Usage: scripts/mac-build.sh [release|dist]
@@ -27,7 +27,7 @@ readonly LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Framework
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 profile="${1:-release}"
 install_dir="${BRUMM_APP_DIR:-/Applications}"
-icon_svg="$repo_root/crates/brumm-app/assets/icon.svg"
+icon_png="$repo_root/crates/brumm-app/assets/icon-1024.png"
 bundle="$repo_root/target/macos/$APP_NAME.app"
 
 fail() {
@@ -38,7 +38,7 @@ fail() {
 check_prerequisites() {
     [[ "$(uname -s)" == "Darwin" ]] || fail "macOS only (use scripts/install-desktop.sh on Linux)"
     [[ "$profile" == "release" || "$profile" == "dist" ]] || fail "unknown profile '$profile' (release|dist)"
-    command -v rsvg-convert >/dev/null || fail "rsvg-convert not found: brew install librsvg"
+    command -v magick >/dev/null || fail "magick not found: brew install imagemagick"
 }
 
 workspace_version() {
@@ -51,26 +51,23 @@ build_binary() {
     echo "$repo_root/target/$profile/$BINARY_NAME"
 }
 
-# Widens the SVG's square viewBox so the artwork covers ICON_ARTWORK_PX of ICON_CANVAS_PX.
-padded_svg() {
-    local side margin padded_side
-    side="$(sed -n 's/.*viewBox="0 0 \([0-9.]*\) [0-9.]*".*/\1/p' "$icon_svg" | head -n1)"
-    [[ -n "$side" ]] || fail "expected a square 'viewBox=\"0 0 W W\"' in $icon_svg"
-    padded_side="$(awk -v s="$side" -v c="$ICON_CANVAS_PX" -v a="$ICON_ARTWORK_PX" 'BEGIN { printf "%.3f", s * c / a }')"
-    margin="$(awk -v s="$side" -v p="$padded_side" 'BEGIN { printf "%.3f", (p - s) / 2 }')"
-    sed "s|viewBox=\"0 0 $side $side\"|viewBox=\"-$margin -$margin $padded_side $padded_side\"|" "$icon_svg"
+# Shrinks the artwork to ICON_ARTWORK_PX and centres it on a transparent ICON_CANVAS_PX canvas.
+padded_png() {
+    local out="$1"
+    magick "$icon_png" -filter Lanczos -resize "${ICON_ARTWORK_PX}x${ICON_ARTWORK_PX}" \
+        -background none -gravity center -extent "${ICON_CANVAS_PX}x${ICON_CANVAS_PX}" "PNG32:$out"
 }
 
 render_icns() {
-    local out_icns="$1" work iconset svg size
+    local out_icns="$1" work iconset padded size
     work="$(mktemp -d)"
     iconset="$work/$ICON_NAME.iconset"
-    svg="$work/icon.svg"
+    padded="$work/icon.png"
     mkdir -p "$iconset"
-    padded_svg > "$svg"
+    padded_png "$padded"
     for size in "${ICONSET_SIZES[@]}"; do
-        rsvg-convert -w "$size" -h "$size" "$svg" -o "$iconset/icon_${size}x${size}.png"
-        rsvg-convert -w "$((size * 2))" -h "$((size * 2))" "$svg" -o "$iconset/icon_${size}x${size}@2x.png"
+        magick "$padded" -filter Lanczos -resize "${size}x${size}" "PNG32:$iconset/icon_${size}x${size}.png"
+        magick "$padded" -filter Lanczos -resize "$((size * 2))x$((size * 2))" "PNG32:$iconset/icon_${size}x${size}@2x.png"
     done
     iconutil -c icns "$iconset" -o "$out_icns"
     rm -r -- "$work"

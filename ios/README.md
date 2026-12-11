@@ -4,7 +4,7 @@ The first build links an existing Brumm identity, displays its chats, exchanges 
 
 ## Run locally
 
-Use Xcode, XcodeGen, and Rust on Apple silicon, plus `brew install librsvg imagemagick` for the app icon (`ios/icon.sh` renders it from `crates/brumm-app/assets/icon.svg`).
+Use Xcode, XcodeGen, and Rust on Apple silicon, plus `brew install imagemagick` for the app icon (`ios/icon.sh` renders it from `crates/brumm-app/assets/icon-1024.png`).
 
 ```sh
 rustup target add aarch64-apple-ios-sim aarch64-apple-ios

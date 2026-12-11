@@ -18,6 +18,9 @@ const PROFILE_FLAG: &str = "--profile";
 /// Matches `brumm.desktop` so Wayland/X11 shells pick up the icon for the taskbar.
 const APP_ID: &str = "brumm";
 const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+/// Apple's macOS icon grid: the artwork spans 824 of 1024 px (same as `scripts/mac-build.sh`).
+#[cfg(target_os = "macos")]
+const MAC_ICON_ARTWORK_PER_CANVAS: f32 = 824.0 / 1024.0;
 
 pub fn main() -> Result<()> {
     let profile =
@@ -77,12 +80,37 @@ fn data_dir(profile: &str) -> Result<PathBuf> {
 
 fn window_icon() -> Option<egui::IconData> {
     let rgba = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
+    #[cfg(target_os = "macos")]
+    let rgba = padded_to_mac_grid(&rgba);
     let (width, height) = rgba.dimensions();
     Some(egui::IconData {
         rgba: rgba.into_raw(),
         width,
         height,
     })
+}
+
+/// The Dock shows the running app's icon as set at runtime, not the bundle's `.icns`. A full-bleed
+/// icon would look larger than every other app there, so it gets the same margin as the bundle icon.
+#[cfg(target_os = "macos")]
+fn padded_to_mac_grid(icon: &image::RgbaImage) -> image::RgbaImage {
+    let (width, height) = icon.dimensions();
+    let artwork_width = (width as f32 * MAC_ICON_ARTWORK_PER_CANVAS).round() as u32;
+    let artwork_height = (height as f32 * MAC_ICON_ARTWORK_PER_CANVAS).round() as u32;
+    let artwork = image::imageops::resize(
+        icon,
+        artwork_width,
+        artwork_height,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut canvas = image::RgbaImage::new(width, height);
+    image::imageops::overlay(
+        &mut canvas,
+        &artwork,
+        i64::from((width - artwork_width) / 2),
+        i64::from((height - artwork_height) / 2),
+    );
+    canvas
 }
 
 fn window_title(profile: &str) -> String {
