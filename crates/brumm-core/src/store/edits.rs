@@ -11,9 +11,9 @@ use crate::{
     wire::{self, Body, Edit, EnvelopeId, MessageId},
 };
 
-/// postcard writes the enum variant index first; `Body::File` is variant 1 and `Body::Call`
-/// variant 3. Only text messages can be edited.
-const UNEDITABLE_BODY_TAGS: &str = "x'01', x'03'";
+/// postcard writes the enum variant index first; `Body::File` is variant 1, `Body::Call`
+/// variant 3 and `Body::Retention` variant 4. Only text messages can be edited.
+const UNEDITABLE_BODY_TAGS: &str = "x'01', x'03', x'04'";
 
 impl Store {
     /// Replaces the text of a stored text message when `edit` is newer than the last edit.

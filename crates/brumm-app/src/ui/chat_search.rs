@@ -441,6 +441,7 @@ mod tests {
             reply: None,
             system: false,
             call: None,
+            retention: None,
         }
     }
 

@@ -337,7 +337,7 @@ impl Node {
         self.store.save_group(&state, &view, now_ms())?;
         self.store.sync_group_members(&state)?;
         self.events.emit(Event::GroupChanged(view));
-        Ok(())
+        self.cache_group_retention(&Self::conversation_of(group), state.retention)
     }
 
     /// Stores an epoch (sealed at rest) and makes it usable.

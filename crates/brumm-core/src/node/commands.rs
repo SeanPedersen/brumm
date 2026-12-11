@@ -51,10 +51,12 @@ impl Node {
                 limit,
             } => {
                 let page = self.store.conversation_page(&conversation, None, limit)?;
+                let retention = self.retention_of(&conversation)?;
                 self.events.emit(Event::Conversation {
                     conversation,
                     messages: page.messages,
                     has_older: page.has_older,
+                    retention,
                 });
                 Ok(())
             }
@@ -204,6 +206,10 @@ impl Node {
             Command::SetAnnouncement { group, on } => self
                 .change_group(group, OpKind::SetAnnouncement(on))
                 .map(drop),
+            Command::SetRetention {
+                conversation,
+                retention,
+            } => self.set_retention(conversation, retention),
             Command::SetHistorySharing { group, on } => self
                 .change_group(group, OpKind::SetHistorySharing(on))
                 .map(drop),
@@ -397,6 +403,7 @@ impl Node {
         self.store
             .insert_message(&conversation, &message, Direction::Outgoing, status, None)?;
         self.emit_message_added(conversation, &message, Direction::Outgoing, status)?;
+        self.after_setting_message(&conversation, &message)?;
         self.enqueue_to_user(
             &contact,
             message.id,
@@ -624,9 +631,13 @@ pub(super) fn message_view(
     direction: Direction,
     status: DeliveryStatus,
 ) -> MessageView {
+    let retention = match message.body {
+        Body::Retention(retention) => Some(retention),
+        _ => None,
+    };
     let (text, attachment) = match &message.body {
         Body::Text(text) | Body::Reply { text, .. } => (text.clone(), None),
-        Body::Call(_) => (String::new(), None),
+        Body::Call(_) | Body::Retention(_) => (String::new(), None),
         Body::File { name, data } => (
             String::new(),
             Some(AttachmentView {
@@ -647,10 +658,11 @@ pub(super) fn message_view(
         edited: false,
         reply: None,
         sender: None,
-        system: false,
+        system: retention.is_some(),
         call: match message.body {
             Body::Call(outcome) => Some(outcome),
             _ => None,
         },
+        retention,
     }
 }

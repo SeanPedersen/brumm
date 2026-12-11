@@ -20,7 +20,7 @@ use crate::{
     },
     identity::{DeviceEntry, UserKey},
     node::Node,
-    wire::{self, ChatMessage, Payload},
+    wire::{self, Body, ChatMessage, Payload},
 };
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -308,7 +308,10 @@ impl Node {
                 sent_at_ms: shared.sent_at_ms,
                 body: shared.body,
             };
-            if !message.body.is_valid() {
+            if !message.body.is_valid()
+                || matches!(message.body, Body::Retention(_))
+                || self.expired(&conversation, &message)?
+            {
                 continue;
             }
             let direction = if shared.sender == me {

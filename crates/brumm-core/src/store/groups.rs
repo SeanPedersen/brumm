@@ -180,7 +180,7 @@ fn role_from_code(code: i64) -> Role {
     }
 }
 
-fn decode_column<T: serde::de::DeserializeOwned>(
+pub(super) fn decode_column<T: serde::de::DeserializeOwned>(
     row: &rusqlite::Row,
     index: usize,
 ) -> rusqlite::Result<T> {

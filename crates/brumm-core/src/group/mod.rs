@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::conversation::GroupId;
 use crate::{
     identity::{Profile, UserIdentity, UserKey, is_valid_display_name, verify_signature},
+    retention::Retention,
     wire,
 };
 
@@ -101,6 +102,8 @@ pub enum OpKind {
         blob: Option<BlobHash>,
     },
     SetHistorySharing(bool),
+    /// How long the group keeps its messages (owner and admins).
+    SetRetention(Retention),
 }
 
 /// A device's X25519 key for group key delivery, signed by the device's own (iroh) key, which

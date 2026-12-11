@@ -411,5 +411,6 @@ fn system_lines(change: &Change, author: &str, name: &dyn Fn(&UserKey) -> String
         Change::HistorySharing(false) => {
             vec!["New members no longer see earlier messages".to_owned()]
         }
+        Change::Retention(retention) => vec![retention.change_line(Some(author))],
     }
 }

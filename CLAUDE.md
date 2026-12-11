@@ -45,6 +45,16 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   `store/replies.rs`); quotes resolve at load time to `MessageView.reply: ReplyView` (`Live` follows edits, `Deleted`, `Unavailable`
   = sender's snapshot). UI: menu "Reply" + swipe left on touch (`chat.rs handle_swipe_to_reply`), banner `editing::Replying`,
   quote block in `bubble.rs` (`QUOTE_BLOCK_HEIGHT` is part of `estimated_height`), click on a live quote jumps via `search.reveal`.
+- **Disappearing messages done** (#18, SPEC.md §6.8): one setting per chat for everyone in it, `Retention { Forever,
+  Days(n) }` (pure `retention.rs`: presets 1d/1w/2w/1m/3m/1y/forever, default 2 weeks, Notes forever, `Retentions` = stored
+  + defaults). 1:1/Notes: `Command::SetRetention` sends a `Body::Retention` message (appended variant, a system line,
+  `MessageView.retention`); `Store::insert_message` applies it to `chat_retention` (schema v17, `store/retention.rs`), last
+  write wins by `(sent_at_ms, id)`. Groups: `OpKind::SetRetention` (admins), `GroupState.retention` (appended; v17 re-encodes
+  stored states, old checkpoints no longer decode), cached in `chat_retention` by `save_group_state`. A linked device gets
+  `Payload::RetentionSync` before its history. `node/retention.rs`: per-chat pruning (startup, every 10 min, right after a
+  change → `ConversationsChanged`), `expired()` refuses late copies of expired messages (never setting messages).
+  Reconcile compares `reconcile::window` per chat (edge `min(1 day, retention/8)`, `SyncDigest.reference_ms`).
+  `Event::Conversation.retention` + `Event::RetentionChanged`; UI: clock button in the chat header (`ui/retention.rs`).
 - **Rich messages done:** inline files (`Body::File`, ≤ 10 MiB, one sealed envelope; > `MAX_MAILBOX_BYTES`
   is only delivered while both are online), "delete for everyone" (`Payload::Delete` / own-device `DeleteSync`),
   profile photos (`Payload::Avatar`, ≤ 24 KiB, stored in the `avatars` table, schema v5 upgrades v4 in place),
@@ -54,7 +64,8 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   Messages are stored as Outgoing and tick like any chat (🕓 drawn as `icons::clock` → ✓ on the relay → ✓✓ when another own device
   has it; Delivered at once while this is the only device). The `SentTranscript` is enqueued under the message id with the Notes chat as
   `chat` (`enqueue_to_own_devices_as`), so acks and relay posts update the status. Contact messages' transcripts stay untracked. Synced only via `SentTranscript` / `DeleteSync` / `ReactionSync` to own
-  devices (`enqueue_to_user` skips our own key). Exempt from 60-day pruning, and history sync to a new device sends it in full (other chats: last 60 days).
+  devices (`enqueue_to_user` skips our own key). Kept forever by default (its own disappearing-messages setting can change that), and history sync to a new device sends
+  what each chat still keeps.
   Linking sends a `HistoryManifest` first; history chunks go one chat at a time, most recent chat first, newest messages
   first. The outbox keeps queue order (≤ 2 in flight per device, next on ack). The new device shows a per-chat
   "Syncing history… n of m" hint (`ui/sync_hint.rs`; the manifest is kept in `meta`, schema v15). Progress counts what the store
@@ -255,6 +266,9 @@ crates/brumm-core/        no UI; everything async/network/storage
   src/store/replies.rs    reply quotes: message_replies table, resolve to Live / Deleted / Unavailable
   src/node/edits.rs       edit own text messages: apply locally, reset ticks, send Edit / EditSync; receive_edit
   src/node/drain.rs       shutdown: post the whole outbox to the Nostr relays, capped wait
+  src/retention.rs        disappearing messages (pure): Retention, presets, labels, Retentions (stored + defaults)
+  src/node/retention.rs   set a chat's retention, take in settings, refuse expired copies, per-chat pruning
+  src/store/retention.rs  chat_retention table, prune per chat, history within retention, v17 group-state upgrade
   src/node/calls/         voice calls: signalling, timers, media connection (mod), datagram loop (media)
   src/call/               pure call parts: session (state machine), frame, jitter, audio (CallAudio boundary)
   src/voice/              voice messages (pure): Ogg Opus file format, probe (duration, waveform), packets
@@ -285,6 +299,7 @@ crates/brumm-core/        no UI; everything async/network/storage
   tests/groups.rs         e2e: groups (kick, succession, catch-up, Nostr only, own devices, announcement)
   tests/large_group.rs    e2e: 1 000 generated members + 4 real nodes (pointer joins, blobs at size, peer ranking)
   tests/calls.rs          e2e: call with synthetic audio, mute, decline, no answer, offline, answered elsewhere, busy
+  tests/retention.rs      e2e: setting reaches the contact + prunes, linked device gets settings, group admins only
   tests/edits.rs          e2e: edit reaches contact + ticks restart, offline contact via mailbox, own devices + Notes, replies (live / edited / deleted quote)
   tests/consistency.rs    e2e: lost envelopes/deletes/sessions repaired, mailbox notes once + in order
                           (simulates losses by editing a stopped node's DB, `Stopped::sql`)
@@ -330,6 +345,7 @@ crates/brumm-app/         eframe binary `brumm` (desktop + browser); index.html 
                           chat_search.rs (query, snippets, jump target), time_fmt.rs
                           (jiff 1.0 local time)
                           editing.rs (composer edit mode: Editing state + banner),
+                          retention.rs (header clock button + choices, setting line text),
                           bubble.rs (text/image/file-card bubble + clickable links + selection chrome + context menu),
                           markdown/ (parse: pure markdown → Doc, layout: Doc → galleys + decorations, fonts: bold face),
                           composer.rs (growing one-line pill, emoji, attach), emoji.rs (picker, insert at

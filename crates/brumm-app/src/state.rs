@@ -15,7 +15,7 @@ use std::{
 use brumm_core::{
     api::{
         CallView, Command, ContactView, ConversationId, DeviceView, Event, GroupId,
-        GroupInvitationView, GroupView, MemberView, MessageView, ProfileView, Trust,
+        GroupInvitationView, GroupView, MemberView, MessageView, ProfileView, Retention, Trust,
     },
     identity::UserKey,
     wire::MessageId,
@@ -121,6 +121,8 @@ pub struct AppState {
     pub(crate) pending_previews: VecDeque<PendingPreview>,
     /// The call ringing, running or just ended (the call bar clears an ended one).
     pub call: Option<CallView>,
+    /// How long each opened (or changed) chat keeps its messages.
+    pub retentions: HashMap<ConversationId, Retention>,
 }
 
 /// One photo whose bytes arrived and still need a bubble-sized preview.
@@ -307,7 +309,7 @@ impl AppState {
     }
 
     pub fn apply(&mut self, event: Event, ctx: &egui::Context) {
-        match label_call_lines(event) {
+        match label_lines(event) {
             Event::Ready {
                 profile,
                 contacts,
@@ -360,7 +362,9 @@ impl AppState {
                 conversation,
                 messages,
                 has_older,
+                retention,
             } => {
+                self.retentions.insert(conversation, retention);
                 if let Some(last) = messages.last() {
                     self.remember_preview(last.clone());
                 }
@@ -556,6 +560,12 @@ impl AppState {
             Event::GroupChanged(group) => {
                 self.groups.insert(group.id, group);
             }
+            Event::RetentionChanged {
+                conversation,
+                retention,
+            } => {
+                self.retentions.insert(conversation, retention);
+            }
             Event::GroupInvitations(invitations) => self.invitations = invitations,
             Event::CallChanged(call) => self.call = Some(call),
             Event::Members {
@@ -712,12 +722,15 @@ fn checksum(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Call lines arrive without text; they carry their label like any message from here on, so
-/// bubbles, previews and search treat them as text.
-fn label_call_lines(mut event: Event) -> Event {
+/// Call and disappearing-message lines arrive without text; they carry their label like any
+/// message from here on, so bubbles, previews and search treat them as text.
+fn label_lines(mut event: Event) -> Event {
     let label = |message: &mut MessageView| {
         if let Some(outcome) = message.call {
             message.text = crate::ui::call::line_text(message.direction, outcome);
+        }
+        if let Some(retention) = message.retention {
+            message.text = crate::ui::retention::line_text(message.direction, retention);
         }
     };
     match &mut event {
@@ -772,6 +785,7 @@ mod tests {
             reply: None,
             system: false,
             call: None,
+            retention: None,
         }
     }
 
@@ -849,6 +863,7 @@ mod tests {
                     conversation: open,
                     messages: vec![message(open, 1)],
                     has_older: false,
+                    retention: Retention::DEFAULT,
                 },
                 &ctx,
             );
@@ -876,6 +891,7 @@ mod tests {
                 conversation: bob,
                 messages: vec![message(bob, 3), message(bob, 4)],
                 has_older: true,
+                retention: Retention::DEFAULT,
             },
             &ctx,
         );
@@ -916,6 +932,7 @@ mod tests {
                 conversation: bob,
                 messages: vec![message(bob, 10), message(bob, 20), message(bob, 30)],
                 has_older: false,
+                retention: Retention::DEFAULT,
             },
             &ctx,
         );
@@ -943,6 +960,7 @@ mod tests {
                 conversation: bob,
                 messages: vec![message(bob, 10), message(bob, 20)],
                 has_older: true,
+                retention: Retention::DEFAULT,
             },
             &ctx,
         );

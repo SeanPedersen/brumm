@@ -31,6 +31,7 @@ mod linking;
 mod logout;
 mod presence;
 mod reconcile;
+mod retention;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -63,8 +64,10 @@ use crate::{
 
 const DATABASE_FILE: &str = "brumm.db";
 const DEFAULT_RETRY_INTERVAL: Duration = Duration::from_secs(30);
-const PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-const RETENTION_MS: u64 = 60 * 24 * 60 * 60 * 1000;
+/// Short enough that a 1-day chat's messages disappear close to their time.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// How long a seen ciphertext is remembered (re-acking duplicates instead of failing to decrypt).
+const SEEN_CIPHERTEXT_WINDOW_MS: u64 = 60 * 24 * 60 * 60 * 1000;
 const INBOUND_QUEUE: usize = 64;
 /// Gossip events waiting for the actor (a busy group delivers in bursts).
 const GOSSIP_QUEUE: usize = 1024;
@@ -575,15 +578,13 @@ impl Node {
     }
 
     fn prune(&self) -> Result<()> {
-        let Some(me) = &self.me else { return Ok(()) };
-        let removed = self.store.prune_messages_before(
-            crate::clock::now_ms().saturating_sub(RETENTION_MS),
-            &me.notes(),
-        )?;
-        if removed > 0 {
-            tracing::info!(removed, "pruned messages past retention");
+        if self.me.is_none() {
+            return Ok(());
         }
+        self.prune_messages()?;
         let now = crate::clock::now_ms();
+        self.store
+            .prune_seen_ciphertexts(now.saturating_sub(SEEN_CIPHERTEXT_WINDOW_MS))?;
         let log_cutoff = now.saturating_sub(groups::LOG_SERVE_WINDOW_MS);
         self.store.prune_group_log(log_cutoff)?;
         for group in self.store.active_group_ids()? {

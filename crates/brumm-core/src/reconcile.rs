@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     conversation::ConversationId,
+    retention::Retentions,
     store::IndexedMessage,
     wire::{BucketHash, MessageId, SyncBucket, SyncBucketIds, SyncDigest, SyncHave},
 };
@@ -26,6 +27,11 @@ use crate::{
 /// Bucket width. Recent weeks change, older ones match, so a mismatch stays small.
 pub const BUCKET_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const BUCKET_HASH_CONTEXT: &str = "brumm 2026 sync bucket v1";
+/// Each chat's compared window ends this far inside its retention, so a message that one side
+/// just pruned and the other not yet is never re-sent...
+const RETENTION_EDGE_MS: u64 = 24 * 60 * 60 * 1000;
+/// ...or this share of a short retention (a 1-day chat keeps 21 h of its window).
+const RETENTION_EDGE_DIVISOR: u64 = 8;
 
 type BucketKey = (ConversationId, u32);
 
@@ -64,10 +70,31 @@ fn bucket_hash(entries: &[Entry]) -> BucketHash {
     hash
 }
 
-/// Step 1. `index` must hold exactly the messages of the window that `since_ms` describes.
-pub fn digest(since_ms: u64, index: &[IndexedMessage]) -> SyncDigest {
+/// The messages of `index` that both sides compare at `reference_ms`: per chat, those its
+/// retention keeps, minus the edge (Notes and other chats kept forever: all).
+pub fn window(
+    index: Vec<IndexedMessage>,
+    retentions: &Retentions,
+    reference_ms: u64,
+) -> Vec<IndexedMessage> {
+    index
+        .into_iter()
+        .filter(|message| {
+            retentions
+                .of(&message.conversation)
+                .duration_ms()
+                .is_none_or(|duration| {
+                    let edge = RETENTION_EDGE_MS.min(duration / RETENTION_EDGE_DIVISOR);
+                    message.sent_at_ms >= reference_ms.saturating_sub(duration - edge)
+                })
+        })
+        .collect()
+}
+
+/// Step 1. `index` must be the [`window`] at `reference_ms`.
+pub fn digest(reference_ms: u64, index: &[IndexedMessage]) -> SyncDigest {
     SyncDigest {
-        since_ms,
+        reference_ms,
         buckets: buckets(index)
             .into_iter()
             .filter_map(|((conversation, week), entries)| {
@@ -82,7 +109,7 @@ pub fn digest(since_ms: u64, index: &[IndexedMessage]) -> SyncDigest {
 }
 
 /// Step 2: our ids for every bucket that differs from `theirs` (also buckets only one side
-/// has). `None` when both hold the same messages. `index` must use `theirs.since_ms`.
+/// has). `None` when both hold the same messages. `index` must be the [`window`] at `theirs.reference_ms`.
 pub fn answer(theirs: &SyncDigest, index: &[IndexedMessage]) -> Option<SyncHave> {
     let mut ours = buckets(index);
     let mut differing = Vec::new();
@@ -99,7 +126,7 @@ pub fn answer(theirs: &SyncDigest, index: &[IndexedMessage]) -> Option<SyncHave>
             .filter_map(|(key, entries)| bucket_ids(key, entries)),
     );
     (!differing.is_empty()).then_some(SyncHave {
-        since_ms: theirs.since_ms,
+        reference_ms: theirs.reference_ms,
         buckets: differing,
     })
 }
@@ -123,7 +150,7 @@ pub struct Repair {
     pub edited: Vec<(ConversationId, Vec<MessageId>)>,
 }
 
-/// `index` must use `theirs.since_ms`.
+/// `index` must be the [`window`] at `theirs.reference_ms`.
 pub fn repair(theirs: &SyncHave, index: &[IndexedMessage]) -> Repair {
     let ours = buckets(index);
     let mut send: BTreeMap<ConversationId, Vec<MessageId>> = BTreeMap::new();
@@ -353,5 +380,29 @@ mod tests {
         assert_eq!(digest(0, &a).buckets.len(), 1);
         assert_eq!(answer(&digest(0, &a), &b), None);
         assert_eq!(answer(&digest(0, &b), &a), None);
+    }
+
+    #[test]
+    fn the_window_keeps_what_each_chat_retains_minus_the_edge() {
+        use crate::retention::Retention;
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let carol = ConversationId::Direct([3; 32]);
+        let retentions = Retentions::new(
+            NOTES,
+            std::collections::HashMap::from([(carol, Retention::PRESETS[0])]),
+        );
+        let now = 100 * DAY;
+        let index = vec![
+            at(NOTES, 1, 0),
+            at(BOB, 2, now - 13 * DAY),
+            at(BOB, 3, now - 14 * DAY + DAY / 2),
+            at(carol, 4, now - DAY / 2),
+            at(carol, 5, now - DAY + DAY / 16),
+        ];
+        let kept: Vec<u8> = window(index, &retentions, now)
+            .iter()
+            .map(|message| message.id[0])
+            .collect();
+        assert_eq!(kept, [1, 2, 4]);
     }
 }

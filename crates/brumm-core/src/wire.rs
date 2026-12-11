@@ -10,6 +10,7 @@ use crate::{
     crypto::Sealed,
     group,
     identity::{DeviceList, Profile, UserKey},
+    retention::Retention,
 };
 
 pub const ALPN: &[u8] = b"brumm/3";
@@ -31,6 +32,7 @@ pub const MAX_REACTION_BYTES: usize = 32;
 pub const MAX_REPLY_SNIPPET_CHARS: usize = 100;
 const FILE_SNIPPET_PREFIX: &str = "📎 ";
 const CALL_SNIPPET: &str = "Call";
+const RETENTION_SNIPPET: &str = "Disappearing messages";
 const TRUNCATION_MARK: char = '…';
 /// Plaintext budget per history chunk, leaving room for Olm + framing overhead.
 pub const HISTORY_CHUNK_BYTES: usize = 32 * 1024;
@@ -193,6 +195,19 @@ pub enum Payload {
     /// Voice call signalling between a caller's device and the callee's devices (SPEC.md §16).
     /// Sent directly, never queued or mailboxed: a ring that arrives late is worthless.
     Call(CallSignal),
+    /// Own-device sync for a freshly linked device: the disappearing-message settings of 1:1
+    /// chats and Notes (their setting messages may already be gone).
+    RetentionSync(Vec<RetentionRecord>),
+}
+
+/// The setting of one 1:1 chat (Notes: our own key) and the message that made it, for
+/// last-write-wins by `(set_at_ms, message_id)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetentionRecord {
+    pub contact: UserKey,
+    pub retention: Retention,
+    pub set_at_ms: u64,
+    pub message_id: MessageId,
 }
 
 pub type CallId = [u8; 16];
@@ -258,11 +273,12 @@ pub enum CallOutcome {
     Failed,
 }
 
-/// Messages from `since_ms` on (Notes: all of them), summarized per bucket. Both sides compare
-/// the same window: the receiver builds its own buckets with the sender's `since_ms`.
+/// The messages each chat still keeps at `reference_ms` (its retention window), summarized per
+/// bucket. Both sides compare the same windows: the receiver builds its own buckets with the
+/// sender's `reference_ms`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncDigest {
-    pub since_ms: u64,
+    pub reference_ms: u64,
     pub buckets: Vec<SyncBucket>,
 }
 
@@ -278,7 +294,7 @@ pub type BucketHash = [u8; 16];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncHave {
-    pub since_ms: u64,
+    pub reference_ms: u64,
     pub buckets: Vec<SyncBucketIds>,
 }
 
@@ -375,6 +391,8 @@ pub enum Body {
     },
     /// A voice call log line (SPEC.md §16); the message id is the call id.
     Call(CallOutcome),
+    /// The chat's new disappearing-message setting (SPEC.md §6.8), shown as a line in the chat.
+    Retention(Retention),
 }
 
 impl Body {
@@ -382,7 +400,7 @@ impl Body {
     pub fn text(&self) -> Option<&str> {
         match self {
             Body::Text(text) | Body::Reply { text, .. } => Some(text),
-            Body::File { .. } | Body::Call(_) => None,
+            Body::File { .. } | Body::Call(_) | Body::Retention(_) => None,
         }
     }
 
@@ -394,6 +412,7 @@ impl Body {
             }
             Body::File { name, .. } => (name.as_str(), FILE_SNIPPET_PREFIX),
             Body::Call(_) => (CALL_SNIPPET, ""),
+            Body::Retention(_) => (RETENTION_SNIPPET, ""),
             other => (
                 other
                     .text()
@@ -436,7 +455,7 @@ impl Body {
                     && !data.is_empty()
                     && data.len() <= MAX_FILE_BYTES
             }
-            Body::Call(_) => true,
+            Body::Call(_) | Body::Retention(_) => true,
         }
     }
 }

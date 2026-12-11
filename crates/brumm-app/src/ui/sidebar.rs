@@ -893,6 +893,7 @@ mod tests {
                 sender: None,
                 system: false,
                 call: None,
+                retention: None,
             }],
         );
         let mut view = ViewState {

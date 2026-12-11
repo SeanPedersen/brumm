@@ -349,7 +349,13 @@ impl From<&MessageView> for Message {
                 CoreDirection::Incoming => Direction::In,
                 CoreDirection::Outgoing => Direction::Out,
             },
-            text: message.text.clone(),
+            // A disappearing-message setting line arrives without text.
+            text: match message.retention {
+                Some(retention) => retention.change_line(
+                    (message.direction == CoreDirection::Outgoing).then_some("You"),
+                ),
+                None => message.text.clone(),
+            },
             file: message.attachment.as_ref().map(|file| File {
                 name: file.name.clone(),
                 size: file.size as u64,
@@ -665,6 +671,7 @@ mod tests {
             sender: None,
             system: false,
             call: None,
+            retention: None,
         };
         let json = serde_json::to_value(Message::from(&view)).unwrap();
         assert_eq!(

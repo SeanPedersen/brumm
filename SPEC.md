@@ -93,8 +93,9 @@ old device:  LinkDevice(link) → certifies the new device, signs DeviceList seq
 new device:  checks the secret, that the seed derives devices.user_key, that the list is valid and lists itself (same Olm + fallback key)
              and the sender (same Olm key as the pre-key) → stores the identity → Reply::Ack { id: link_secret }
 old device:  on ack: adopts the list, then queues to the new device ContactSync per contact,
-             a HistoryManifest (messages per conversation), and History chunks (≤ 32 KiB each; last 60 days,
-             the Notes chat in full), and announces the list to all contacts + own devices
+             a RetentionSync (§6.8 settings of 1:1 chats and Notes), a HistoryManifest (messages per conversation),
+             and History chunks (≤ 32 KiB each; what each chat still keeps by its retention, so Notes in full by
+             default), and announces the list to all contacts + own devices
              chunk order = priority: one conversation at a time, most recently active first, newest messages first
 new device:  counts arriving items per conversation against the manifest (persisted) → per-chat "syncing" hint
 ```
@@ -214,13 +215,15 @@ unreachable → also post the same ciphertext once to the device's Nostr mailbox
 Delivery is reliable, but anything lost on the way (a bug, a dropped session, a relay that lost a letter) would stay
 lost. So every pair of own devices compares what it holds and repairs the difference:
 ```
-A → B  SyncDigest { since_ms, [(conversation, week, blake3(sorted ids)[..16])] }     direct, no outbox
-B → A  SyncHave   { since_ms, [(conversation, week, all of B's ids)] }  for differing buckets, direct
+A → B  SyncDigest { reference_ms, [(conversation, week, blake3(sorted ids)[..16])] } direct, no outbox
+B → A  SyncHave   { reference_ms, [(conversation, week, all of B's ids)] }  for differing buckets, direct
 A → B  SyncMessages(HistoryItem…)  what B lacks                                       via outbox
        DeleteSync                  what B has but A deleted                           via outbox
 B: SyncMessages item that B deleted → refused, DeleteSync back to A
 ```
-- Window: Notes in full, other chats from `now − retention + 1 day` (both sides use the sender's `since_ms`).
+- Window per chat: what its retention (§6.8) keeps at the sender's `reference_ms`, minus an edge of
+  `min(1 day, retention / 8)`, so a message one side just pruned is not re-sent. Chats kept forever (Notes by default) in
+  full. Both sides use the sender's `reference_ms`.
 - A round starts at startup, when the other device acks or sends something directly, and every 5 minutes while it was
   seen in the last 6 rounds; at most once per interval per device, and **never while envelopes for it are queued**
   (B does not answer while it has envelopes queued for A). The reverse direction is B's own round.
@@ -286,6 +289,28 @@ granule position, waveform from the OpusTags comment `BRUMM_WAVEFORM=<100 hex by
   pause, waveform (played part highlighted, click seeks), duration or position, speed chip (1× → 1.5× → 2×) while it is
   the current message. When one ends, the next message plays if it is a voice message. Opening another chat stops
   playback. Not yet: browser recording/playback, lock-to-record hands-free, a listened marker.
+
+### 6.8 Disappearing messages [Retention ✅] (#18)
+Every chat has one setting for how long its messages are kept, and it applies to **everyone in the chat**:
+`Retention { Forever, Days(NonZeroU16) }`; the UI offers 1 day, 1 week, **2 weeks (default)**, 1 month, 3 months,
+1 year, forever. **Notes** default to forever. A message older than `now − retention` (by `sent_at_ms`) is deleted.
+- **1:1 chats and Notes:** either side changes it with a message, `Body::Retention(Retention)` (appended variant), sent
+  through the outbox like text, so the mailbox, transcripts to own devices, history sync and reconcile carry it. Storing
+  it updates `chat_retention` (schema v17) when it is newer by `(sent_at_ms, message id)`: last write wins on every
+  device. The message shows as a system line ("You set messages to disappear after 1 week" / "Messages now disappear
+  after 1 week") and can be neither edited nor quoted. A linked device gets the settings as `Payload::RetentionSync`
+  (own devices only) before its history, because the setting messages may already be pruned.
+- **Groups:** `OpKind::SetRetention(Retention)`, owner and admins only, folded into `GroupState.retention` (appended, so
+  schema v17 re-encodes stored states; checkpoints of older builds no longer decode, and a migrated checkpoint's
+  signature covers the old encoding until the next checkpoint). A `Body::Retention` group message is refused.
+  `chat_retention` caches the folded value.
+- **Pruning** runs at startup, every 10 minutes and right after a setting changes, per chat with its own cutoff
+  (messages, delete tombstones, held edits); the UI reloads the affected chats. A late copy of a message that is already
+  past its chat's cutoff (slow letter, a device that has not pruned yet, history) is not stored; setting messages always
+  are. Duplicate-ciphertext records keep a fixed 60-day window.
+- `Command::SetRetention { conversation, retention }` → `Event::RetentionChanged`; `Event::Conversation` carries the
+  chat's current `retention`. UI: a clock button in the chat header opens the choices (read-only for group members).
+- Deletion is local on each device: a modified client can keep messages, as with any disappearing-messages feature.
 
 ---
 
@@ -378,7 +403,8 @@ and `relay.primal.net` (each device publishes its own list, max 3).
 - Conversation-scoped rows (`messages`, `reactions`, `image_previews`, `deleted_messages`, `outbox.chat`, meta
   `last_opened`) are keyed by a `ConversationId` stored as `tag byte ‖ 32 bytes` (0 = 1:1 chat or Notes by user key,
   1 = group by `GroupId`), since schema v9. `messages.sender` names a group message's author (NULL in 1:1 chats).
-- **Retention**: messages older than 60 days (configurable) are pruned at startup and every 6 h.
+- **Retention**: per chat (§6.8, `chat_retention`): 2 weeks by default, Notes forever; pruned at startup, every 10 min
+  and when a setting changes.
 
 ---
 
@@ -405,7 +431,7 @@ Out of scope for v0.1: global passive adversaries, traffic analysis, compromised
 | **M3** | ✅ Nostr mailbox (offline delivery + receipts) · ⏳ offline invite, contact cards + intro requests | ✅ `mailbox::never_online_together`, `network::offline_delivery_via_public_nostr_relays` |
 | **M4** | file offers via iroh-blobs | send a 1 GiB file, resume after disconnect |
 | **Multi** ✅ | device lists, linking with contact + history sync, revocation, per-device outbox fan-out | two devices of one user share the conversations |
-| **M5** | keychain-backed SQLCipher, retention UI, error states, settings, release builds | installable builds for 3 OSes |
+| **M5** | keychain-backed SQLCipher, error states, settings, release builds | installable builds for 3 OSes |
 
 ## 13. Roadmap after v0.1
 Groups (§14) · stickers · Android/iOS · own mailbox server · Mainline DHT + mDNS discovery ·
@@ -425,7 +451,7 @@ linear work, and every other device downloads only its own 84-byte slot. 1:1 cha
 | Role | Can |
 |---|---|
 | **Owner** (exactly one) | everything an admin can, promote/demote admins, toggle announcement mode |
-| **Admin** | add and kick members (not admins or the owner), rename, set the group photo |
+| **Admin** | add and kick members (not admins or the owner), rename, set the group photo, set disappearing messages (§6.8) |
 | **Member** | post (unless announcement mode is on), react, delete own messages, leave |
 
 - The owner is fixed; inactivity never moves the role. **Succession only on leave:** when the owner leaves, the

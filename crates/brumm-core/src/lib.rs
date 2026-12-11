@@ -17,6 +17,7 @@ pub mod link;
 pub mod mailbox;
 pub mod node;
 mod reconcile;
+pub mod retention;
 mod store;
 mod transport;
 pub mod voice;

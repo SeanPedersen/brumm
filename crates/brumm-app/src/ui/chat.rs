@@ -25,7 +25,7 @@ use crate::{
         composer::{self, Composer},
         editing,
         files::{self, FileDialogs},
-        group_rows, sync_hint, theme, time_fmt,
+        group_rows, retention, sync_hint, theme, time_fmt,
         voice::VoiceUi,
     },
 };
@@ -579,6 +579,7 @@ fn header(
                     if search_button(ui, chat.search.is_active()) {
                         chat.search.toggle(chat_id);
                     }
+                    retention::header_button(ui, state, chat_id, commands);
                     let callable = contact.filter(|_| !is_notes && call::SUPPORTED);
                     if let Some(contact) = callable.filter(|_| call::idle(state))
                         && call::header_button(ui)
@@ -1918,6 +1919,7 @@ mod tests {
                 reply: None,
                 system: false,
                 call: None,
+                retention: None,
             })
             .collect();
         state.conversations.insert(CONTACT, messages);
@@ -2436,6 +2438,7 @@ mod tests {
                 reply: None,
                 system: false,
                 call: None,
+                retention: None,
             })
             .collect();
         harness.state.conversations.insert(CONTACT, messages);
@@ -2492,6 +2495,7 @@ mod tests {
                 reply: None,
                 system: false,
                 call: None,
+                retention: None,
             })
             .collect();
         harness.state.conversations.insert(CONTACT, messages);
@@ -2528,6 +2532,7 @@ mod tests {
                 reply: None,
                 system: false,
                 call: None,
+                retention: None,
             });
         }
         let mut long = String::new();
@@ -2549,6 +2554,7 @@ mod tests {
             reply: None,
             system: false,
             call: None,
+            retention: None,
         });
         for index in 0..4u8 {
             messages.push(MessageView {
@@ -2565,6 +2571,7 @@ mod tests {
                 reply: None,
                 system: false,
                 call: None,
+                retention: None,
             });
         }
         harness.state.conversations.insert(CONTACT, messages);
@@ -2629,6 +2636,7 @@ mod tests {
                 reply: None,
                 system: false,
                 call: None,
+                retention: None,
             })
             .collect()
     }

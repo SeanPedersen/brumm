@@ -22,15 +22,13 @@ use crate::{
     clock::now_ms,
     identity::{DeviceEntry, UserKey},
     reconcile,
+    store::IndexedMessage,
     wire::{HistoryItem, MessageId, Payload, SyncDigest, SyncHave, chunk_history},
 };
 
 /// A device seen this recently keeps getting periodic rounds. Bounds the ratchet steps spent
 /// on digests to a device that went offline without us noticing.
 const PRESENCE_ROUNDS: u32 = 6;
-/// The compared window ends this far inside the retention period, so a message that one side
-/// just pruned and the other not yet is never re-sent.
-const RETENTION_EDGE_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Default)]
 pub(super) struct ReconcileState {
@@ -73,6 +71,15 @@ impl Node {
         Ok(())
     }
 
+    /// What both sides compare at `reference_ms` (see [`reconcile::window`]).
+    fn message_window(&self, reference_ms: u64) -> Result<Vec<IndexedMessage>> {
+        Ok(reconcile::window(
+            self.store.message_index()?,
+            &self.retentions()?,
+            reference_ms,
+        ))
+    }
+
     fn start_round(&mut self, entry: &DeviceEntry) -> Result<()> {
         let device = entry.device_id();
         let rate_limited = self
@@ -84,11 +91,11 @@ impl Node {
             return Ok(());
         }
         self.reconcile.last_round.insert(device, Instant::now());
-        let since_ms = now_ms().saturating_sub(super::RETENTION_MS - RETENTION_EDGE_MS);
-        let index = self.store.message_index(since_ms, &self.me()?.notes())?;
+        let reference_ms = now_ms();
+        let index = self.message_window(reference_ms)?;
         self.send_direct(
             entry,
-            Payload::SyncDigest(reconcile::digest(since_ms, &index)),
+            Payload::SyncDigest(reconcile::digest(reference_ms, &index)),
         )
     }
 
@@ -105,9 +112,7 @@ impl Node {
         if self.store.has_outbox_for(&from)? {
             return Ok(true);
         }
-        let index = self
-            .store
-            .message_index(digest.since_ms, &self.me()?.notes())?;
+        let index = self.message_window(digest.reference_ms)?;
         if let Some(have) = reconcile::answer(&digest, &index) {
             self.send_direct(&entry, Payload::SyncHave(have))?;
         }
@@ -119,9 +124,7 @@ impl Node {
         let Some(entry) = self.own_other_device(&from) else {
             return Ok(false);
         };
-        let index = self
-            .store
-            .message_index(have.since_ms, &self.me()?.notes())?;
+        let index = self.message_window(have.reference_ms)?;
         let repair = reconcile::repair(&have, &index);
         let mut items = Vec::new();
         for (conversation, ids) in &repair.send {

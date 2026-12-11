@@ -160,6 +160,7 @@ impl Node {
                 self.receive_group_welcome(owner, *welcome)?
             }
             (Payload::GroupSync(sync), true) => self.receive_group_sync(*sync)?,
+            (Payload::RetentionSync(records), true) => self.receive_retention_sync(records)?,
             (Payload::Call(signal), false) => self.receive_call_signal(from, owner, signal)?,
             (payload, _) => {
                 tracing::warn!(
@@ -185,6 +186,9 @@ impl Node {
         if !message.body.is_valid() || self.store.contact(&contact)?.is_none() {
             return Ok(false);
         }
+        if self.expired(&conversation, &message)? {
+            return Ok(true);
+        }
         if self.store.insert_message(
             &conversation,
             &message,
@@ -198,6 +202,7 @@ impl Node {
                 Direction::Incoming,
                 DeliveryStatus::Delivered,
             )?;
+            self.after_setting_message(&conversation, &message)?;
         }
         Ok(true)
     }
@@ -207,6 +212,9 @@ impl Node {
         let conversation = ConversationId::Direct(contact);
         if !message.body.is_valid() {
             return Ok(false);
+        }
+        if self.expired(&conversation, &message)? {
+            return Ok(true);
         }
         if self.store.insert_message(
             &conversation,
@@ -221,6 +229,7 @@ impl Node {
                 Direction::Outgoing,
                 DeliveryStatus::Delivered,
             )?;
+            self.after_setting_message(&conversation, &message)?;
         }
         Ok(true)
     }
@@ -370,6 +379,9 @@ impl Node {
                 Direction::Incoming
             };
             let conversation = ConversationId::Direct(item.contact);
+            if self.expired(&conversation, &item.message)? {
+                continue;
+            }
             let inserted = self.store.insert_message(
                 &conversation,
                 &item.message,
@@ -378,6 +390,7 @@ impl Node {
                 None,
             )?;
             if inserted {
+                self.after_setting_message(&conversation, &item.message)?;
                 if !changed.contains(&conversation) {
                     changed.push(conversation);
                 }

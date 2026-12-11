@@ -118,8 +118,8 @@ impl Node {
             "message is empty, too long or the file is too large"
         );
         ensure!(
-            !matches!(message.body, Body::Call(_)),
-            "groups have no calls"
+            !matches!(message.body, Body::Call(_) | Body::Retention(_)),
+            "groups have no calls, and their retention is an op"
         );
         let conversation = Self::conversation_of(&group);
         self.store.insert_group_message(
@@ -133,7 +133,7 @@ impl Node {
             self.events.emit(Event::MessageAdded(view));
         }
         let payload = match message.body {
-            Body::Text(_) | Body::Reply { .. } | Body::Call(_) => {
+            Body::Text(_) | Body::Reply { .. } | Body::Call(_) | Body::Retention(_) => {
                 GroupPayload::Chat(message.clone())
             }
             Body::File { name, data } => {
@@ -323,7 +323,11 @@ impl Node {
         let conversation = Self::conversation_of(group);
         match payload {
             GroupPayload::Chat(message) => {
-                if !message.body.is_valid() || !self.group(group)?.state().may_post(&user) {
+                // A group's retention changes only by an admin's op, never by a message.
+                if !message.body.is_valid()
+                    || matches!(message.body, Body::Retention(_))
+                    || !self.group(group)?.state().may_post(&user)
+                {
                     return Ok(true);
                 }
                 self.insert_from_member(&conversation, &message, &user, &me)?;
@@ -514,6 +518,9 @@ impl Node {
         } else {
             (Direction::Incoming, DeliveryStatus::Delivered)
         };
+        if self.expired(conversation, message)? {
+            return Ok(());
+        }
         if self
             .store
             .insert_group_message(conversation, message, direction, status, user)?

@@ -15,6 +15,7 @@ pub use crate::{
 pub use crate::{
     conversation::{ConversationId, GroupId},
     group::Role,
+    retention::Retention,
 };
 use crate::{identity::UserKey, wire::MessageId};
 
@@ -183,6 +184,12 @@ pub enum Command {
         group: GroupId,
         on: bool,
     },
+    /// How long a chat keeps its messages, for everyone in it (groups: owner/admin only).
+    /// Answered with [`Event::RetentionChanged`].
+    SetRetention {
+        conversation: ConversationId,
+        retention: Retention,
+    },
     /// Owner/admin: newcomers get the last days of history from the admin who adds them.
     SetHistorySharing {
         group: GroupId,
@@ -270,6 +277,8 @@ pub enum Event {
         conversation: ConversationId,
         messages: Vec<MessageView>,
         has_older: bool,
+        /// How long this chat keeps its messages.
+        retention: Retention,
     },
     /// Messages right before the oldest one the UI has, oldest first.
     OlderMessages {
@@ -364,6 +373,11 @@ pub enum Event {
     },
     /// A group was created, joined or changed (name, roles, our status, …).
     GroupChanged(GroupView),
+    /// A chat's disappearing-message setting changed (by us, the other side or an admin).
+    RetentionChanged {
+        conversation: ConversationId,
+        retention: Retention,
+    },
     /// Pending group invitations, newest first (replaces the previous list).
     GroupInvitations(Vec<GroupInvitationView>),
     Members {
@@ -516,6 +530,8 @@ pub struct MessageView {
     pub system: bool,
     /// A voice call line (`text` is empty); the outcome as the caller saw it.
     pub call: Option<CallOutcome>,
+    /// A line about a new disappearing-message setting (`text` is empty, `system` is set).
+    pub retention: Option<Retention>,
 }
 
 /// The quote above a reply. It follows the original: an edit shows up here, a deleted original

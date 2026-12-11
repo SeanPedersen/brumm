@@ -304,6 +304,7 @@ mod tests {
             sender: None,
             system: false,
             call: None,
+            retention: None,
         }
     }
 

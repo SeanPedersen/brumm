@@ -7,6 +7,7 @@ mod edits;
 mod groups;
 mod presence;
 mod replies;
+mod retention;
 
 use std::path::Path;
 
@@ -31,13 +32,14 @@ use crate::{
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
 /// tables, [`groups::GROUP_SCHEMA`]; v11 adds `group_pending_logs` and
 /// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`; v15 keeps only the manifest in the history sync row, see
-/// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]).
+/// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 adds `chat_retention`
+/// and re-encodes group states, see [`retention`]).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -297,6 +299,10 @@ impl Store {
             upgrade_conversation_keys(&tx)?;
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(groups::GROUP_SCHEMA)?;
+            tx.execute_batch(retention::RETENTION_SCHEMA)?;
+            if version < retention::GROUP_RETENTION_SCHEMA_VERSION {
+                retention::upgrade_group_states(&tx)?;
+            }
             add_column_if_missing(&tx, "outbox", OUTBOX_ENVELOPE_COLUMN, "BLOB")?;
             add_column_if_missing(&tx, "messages", MESSAGE_SENDER_COLUMN, "BLOB")?;
             add_column_if_missing(&tx, "messages", MESSAGE_EDITED_COLUMN, "INTEGER")?;
@@ -898,6 +904,9 @@ impl Store {
             if let Some(reply) = &reply {
                 self.insert_reply(conversation, &message.id, reply)?;
             }
+            if let Body::Retention(retention) = message.body {
+                self.apply_retention(conversation, retention, message.sent_at_ms, &message.id)?;
+            }
             self.apply_held_edit(conversation, &message.id)?;
         }
         Ok(inserted == 1)
@@ -1264,45 +1273,15 @@ impl Store {
         Ok(())
     }
 
-    /// 1:1 messages sent at or after `since_ms`, oldest first (for syncing a linked device),
-    /// plus every message of `keep_all` (the Notes chat, which is exempt from retention just like
-    /// in [`Self::prune_messages_before`]).
-    pub fn history_since(
-        &self,
-        since_ms: u64,
-        keep_all: &ConversationId,
-    ) -> Result<Vec<HistoryItem>> {
+    /// Every 1:1 message (Notes included) as `(conversation, id, sent_at_ms, edited_at_ms)`: the
+    /// ids-only input of the own-device consistency check ([`crate::reconcile::window`]).
+    pub fn message_index(&self) -> Result<Vec<IndexedMessage>> {
         let sql = format!(
-            "SELECT conversation, id, direction, body, sent_at_ms FROM messages
-             WHERE {DIRECT_ONLY} AND (sent_at_ms >= ?1 OR conversation = ?2) ORDER BY sent_at_ms, rowid"
-        );
-        let mut stmt = self.db.prepare(&sql)?;
-        let rows = stmt.query_map(params![since_ms as i64, keep_all.to_stored()], |row| {
-            Ok(HistoryItem {
-                contact: direct_from_row(row, 0)?,
-                outgoing: direction_from_code(row.get(2)?) == Direction::Outgoing,
-                message: ChatMessage {
-                    id: blob_array(row, 1)?,
-                    body: body_from_blob(row, 3)?,
-                    sent_at_ms: row.get::<_, i64>(4)? as u64,
-                },
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// `(conversation, id, sent_at_ms)` of every message from `since_ms` on, plus all of
-    /// `keep_all` (Notes). The ids-only input of the own-device consistency check ([`crate::reconcile`]).
-    pub fn message_index(
-        &self,
-        since_ms: u64,
-        keep_all: &ConversationId,
-    ) -> Result<Vec<IndexedMessage>> {
-        let mut stmt = self.db.prepare_cached(
             "SELECT conversation, id, sent_at_ms, COALESCE(edited_at_ms, 0) FROM messages
-             WHERE sent_at_ms >= ?1 OR conversation = ?2",
-        )?;
-        let rows = stmt.query_map(params![since_ms as i64, keep_all.to_stored()], |row| {
+             WHERE {DIRECT_ONLY}"
+        );
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let rows = stmt.query_map([], |row| {
             Ok(IndexedMessage {
                 conversation: conversation_from_row(row, 0)?,
                 id: blob_array(row, 1)?,
@@ -1487,29 +1466,13 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Deletes messages (and dedupe records) older than `cutoff_ms`, except the `keep` conversation
-    /// (the Notes chat). Returns messages removed.
-    pub fn prune_messages_before(&self, cutoff_ms: u64, keep: &ConversationId) -> Result<usize> {
+    /// Forgets ciphertexts seen before `cutoff_ms` (duplicate detection).
+    pub fn prune_seen_ciphertexts(&self, cutoff_ms: u64) -> Result<()> {
         self.db.execute(
             "DELETE FROM seen_ciphertexts WHERE seen_at_ms < ?1",
             params![cutoff_ms as i64],
         )?;
-        let removed = self.db.execute(
-            "DELETE FROM messages WHERE sent_at_ms < ?1 AND conversation != ?2",
-            params![cutoff_ms as i64, keep.to_stored()],
-        )?;
-        // Notes keep their messages forever, so they keep their deletions too.
-        self.db.execute(
-            "DELETE FROM deleted_messages WHERE deleted_at_ms < ?1 AND conversation != ?2",
-            params![cutoff_ms as i64, keep.to_stored()],
-        )?;
-        self.db.execute(
-            "DELETE FROM pending_edits WHERE edited_at_ms < ?1",
-            params![cutoff_ms as i64],
-        )?;
-        self.purge_orphan_reactions()?;
-        self.purge_orphan_previews()?;
-        Ok(removed)
+        Ok(())
     }
 
     /// Bubble-sized preview for a photo, when one was stored for at least `min_edge` physical
@@ -1743,6 +1706,7 @@ fn contact_from_row(row: &rusqlite::Row) -> rusqlite::Result<ContactView> {
 
 fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
     let blob: &[u8] = row.get_ref(3)?.as_blob()?;
+    let mut retention = None;
     let (text, attachment, call) = match file_head(blob) {
         Some((name, size)) => (String::new(), Some(AttachmentView { name, size }), None),
         None => match body_from_blob(row, 3)? {
@@ -1756,10 +1720,14 @@ fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
                 None,
             ),
             Body::Call(outcome) => (String::new(), None, Some(outcome)),
+            Body::Retention(setting) => {
+                retention = Some(setting);
+                (String::new(), None, None)
+            }
         },
     };
     let sender: Option<Vec<u8>> = row.get(6)?;
-    let system = sender.as_ref().is_some_and(Vec::is_empty);
+    let system = retention.is_some() || sender.as_ref().is_some_and(Vec::is_empty);
     let sender = sender
         .and_then(|key| UserKey::try_from(key.as_slice()).ok())
         .map(|user_key| -> rusqlite::Result<SenderView> {
@@ -1783,6 +1751,7 @@ fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         sender,
         system,
         call,
+        retention,
     })
 }
 
@@ -1895,7 +1864,10 @@ fn status_from_code(code: i64) -> DeliveryStatus {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+    use crate::retention::{Retention, Retentions};
 
     #[test]
     fn file_head_reads_name_and_size_without_the_data() {
@@ -2091,7 +2063,7 @@ mod tests {
 
         store.remember_ciphertext(&[1; 32], &id, 5).unwrap();
         assert_eq!(store.seen_ciphertext(&[1; 32]).unwrap(), Some(id));
-        store.prune_messages_before(6, &direct(0)).unwrap();
+        store.prune_seen_ciphertexts(6).unwrap();
         assert_eq!(store.seen_ciphertext(&[1; 32]).unwrap(), None);
     }
 
@@ -2149,11 +2121,16 @@ mod tests {
             Some(DeliveryStatus::Delivered)
         );
 
-        assert_eq!(store.history_since(150, &direct(0)).unwrap().len(), 1);
-        assert_eq!(store.history_since(150, &contact).unwrap().len(), 2);
+        // The default retention ends at 150; as Notes, `contact` keeps everything.
+        let now = Retention::DEFAULT.duration_ms().unwrap() + 150;
+        let by_default = Retentions::new(direct(0), HashMap::new());
+        let as_notes = Retentions::new(contact, HashMap::new());
+        assert_eq!(store.history_within(&by_default, now).unwrap().len(), 1);
+        assert_eq!(store.history_within(&as_notes, now).unwrap().len(), 2);
         assert_eq!(store.conversation(&contact).unwrap().len(), 2);
-        assert_eq!(store.prune_messages_before(150, &direct(0)).unwrap(), 1);
-        assert_eq!(store.prune_messages_before(1000, &contact).unwrap(), 0);
+        assert!(store.prune_messages(&as_notes, now).unwrap().is_empty());
+        assert_eq!(store.prune_messages(&by_default, now).unwrap(), [contact]);
+        assert_eq!(store.conversation(&contact).unwrap().len(), 1);
     }
 
     #[test]
@@ -2300,19 +2277,21 @@ mod tests {
         let (notes, bob) = (direct(1), direct(2));
         store.delete_messages(&notes, &[[1; 16]], None).unwrap();
         store.delete_messages(&bob, &[[1; 16]], None).unwrap();
-        store.prune_messages_before(u64::MAX / 2, &notes).unwrap();
+        store
+            .prune_messages(&Retentions::new(notes, HashMap::new()), u64::MAX / 2)
+            .unwrap();
         assert_eq!(store.deleted_among(&notes, &[[1; 16]]).unwrap().len(), 1);
         assert!(store.deleted_among(&bob, &[[1; 16]]).unwrap().is_empty());
     }
 
     #[test]
-    fn message_index_covers_the_window_and_all_notes() {
+    fn message_index_lists_every_one_to_one_message() {
         let store = Store::open_in_memory().unwrap();
         let (notes, bob) = (direct(1), direct(2));
         insert(&store, &notes, &text(1, 5), Direction::Outgoing);
-        insert(&store, &bob, &text(2, 5), Direction::Incoming);
+        insert(&store, &ConversationId::Group([2; 32]), &text(2, 5), Direction::Incoming);
         insert(&store, &bob, &text(3, 50), Direction::Outgoing);
-        let mut index = store.message_index(10, &notes).unwrap();
+        let mut index = store.message_index().unwrap();
         index.sort_by_key(|entry| entry.id);
         assert_eq!(
             index,
@@ -2418,7 +2397,9 @@ mod tests {
         let group = ConversationId::Group([2; 32]);
         insert(&store, &direct(2), &text(1, 10), Direction::Incoming);
         insert(&store, &group, &text(2, 10), Direction::Incoming);
-        let history = store.history_since(0, &direct(1)).unwrap();
+        let history = store
+            .history_within(&Retentions::new(direct(1), HashMap::new()), 20)
+            .unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].contact, [2; 32]);
         assert_eq!(store.conversation(&group).unwrap().len(), 1);

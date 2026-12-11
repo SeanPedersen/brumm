@@ -16,7 +16,10 @@ use super::{
     BlobHash, DeviceKeys, GroupId, GroupOp, MAX_GROUP_MEMBERS, OpHash, OpKind, Role,
     checkpoint::Checkpoint,
 };
-use crate::identity::{Profile, UserKey};
+use crate::{
+    identity::{Profile, UserKey},
+    retention::Retention,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
@@ -47,6 +50,8 @@ pub struct GroupState {
     pub heads: Vec<OpHash>,
     /// Ops folded so far (valid or not): the next op's position.
     pub seq: u64,
+    /// Since schema v17, which re-encodes stored states; checkpoints of older builds do not decode.
+    pub retention: Retention,
 }
 
 /// What a valid op did, for system lines and key handling.
@@ -68,6 +73,7 @@ pub enum Change {
     Announcement(bool),
     Avatar(Option<BlobHash>),
     HistorySharing(bool),
+    Retention(Retention),
 }
 
 impl Change {
@@ -369,6 +375,10 @@ fn change_of(state: &mut GroupState, op: &GroupOp, seq: u64) -> Option<Change> {
             state.history_sharing = *on;
             Some(Change::HistorySharing(*on))
         }
+        OpKind::SetRetention(retention) if is_admin => {
+            state.retention = *retention;
+            Some(Change::Retention(*retention))
+        }
         _ => None,
     }
 }
@@ -511,6 +521,12 @@ mod tests {
         log.push(&owner, OpKind::SetAnnouncement(true));
         let state = log.state();
         assert!(state.may_post(&bob.key()) && !state.may_post(&cara.key()));
+        // Admins set how long messages are kept; members cannot.
+        assert_eq!(state.retention, Retention::DEFAULT);
+        log.push(&cara, OpKind::SetRetention(Retention::Forever));
+        assert_eq!(log.state().retention, Retention::DEFAULT);
+        log.push(&bob, OpKind::SetRetention(Retention::Forever));
+        assert_eq!(log.state().retention, Retention::Forever);
     }
 
     #[test]

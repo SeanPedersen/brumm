@@ -25,6 +25,7 @@ pub mod narrow;
 pub mod new_group;
 pub mod onboarding;
 pub mod qr;
+pub mod retention;
 pub mod revoked;
 pub mod seed_phrase;
 pub mod sidebar;
