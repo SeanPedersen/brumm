@@ -32,14 +32,14 @@ use crate::{
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
 /// tables, [`groups::GROUP_SCHEMA`]; v11 adds `group_pending_logs` and
 /// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`; v15 keeps only the manifest in the history sync row, see
-/// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 adds `chat_retention`
-/// and re-encodes group states, see [`retention`]).
+/// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 re-encodes group states;
+/// v18 adds `retention_choices` and `group_retention`, see [`retention`]).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -303,6 +303,7 @@ impl Store {
             if version < retention::GROUP_RETENTION_SCHEMA_VERSION {
                 retention::upgrade_group_states(&tx)?;
             }
+            retention::upgrade_chat_retention(&tx)?;
             add_column_if_missing(&tx, "outbox", OUTBOX_ENVELOPE_COLUMN, "BLOB")?;
             add_column_if_missing(&tx, "messages", MESSAGE_SENDER_COLUMN, "BLOB")?;
             add_column_if_missing(&tx, "messages", MESSAGE_EDITED_COLUMN, "INTEGER")?;
@@ -903,9 +904,6 @@ impl Store {
         if inserted == 1 {
             if let Some(reply) = &reply {
                 self.insert_reply(conversation, &message.id, reply)?;
-            }
-            if let Body::Retention(retention) = message.body {
-                self.apply_retention(conversation, retention, message.sent_at_ms, &message.id)?;
             }
             self.apply_held_edit(conversation, &message.id)?;
         }
@@ -1625,6 +1623,17 @@ fn upgrade_conversation_keys(db: &Connection) -> Result<()> {
 /// Length of a user key, the pre-v9 form of a conversation column.
 const KEY_BYTES: usize = 32;
 
+fn has_table(db: &Connection, table: &str) -> Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![table],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 fn has_column(db: &Connection, table: &str, column: &str) -> Result<bool> {
     Ok(db.query_row(
         &format!("SELECT EXISTS (SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)"),
@@ -2123,8 +2132,13 @@ mod tests {
 
         // The default retention ends at 150; as Notes, `contact` keeps everything.
         let now = Retention::DEFAULT.duration_ms().unwrap() + 150;
-        let by_default = Retentions::new(direct(0), HashMap::new());
-        let as_notes = Retentions::new(contact, HashMap::new());
+        let by_default = Retentions::new(
+            direct(0),
+            Retention::DEFAULT,
+            HashMap::new(),
+            HashMap::new(),
+        );
+        let as_notes = Retentions::new(contact, Retention::DEFAULT, HashMap::new(), HashMap::new());
         assert_eq!(store.history_within(&by_default, now).unwrap().len(), 1);
         assert_eq!(store.history_within(&as_notes, now).unwrap().len(), 2);
         assert_eq!(store.conversation(&contact).unwrap().len(), 2);
@@ -2278,7 +2292,10 @@ mod tests {
         store.delete_messages(&notes, &[[1; 16]], None).unwrap();
         store.delete_messages(&bob, &[[1; 16]], None).unwrap();
         store
-            .prune_messages(&Retentions::new(notes, HashMap::new()), u64::MAX / 2)
+            .prune_messages(
+                &Retentions::new(notes, Retention::DEFAULT, HashMap::new(), HashMap::new()),
+                u64::MAX / 2,
+            )
             .unwrap();
         assert_eq!(store.deleted_among(&notes, &[[1; 16]]).unwrap().len(), 1);
         assert!(store.deleted_among(&bob, &[[1; 16]]).unwrap().is_empty());
@@ -2289,7 +2306,12 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (notes, bob) = (direct(1), direct(2));
         insert(&store, &notes, &text(1, 5), Direction::Outgoing);
-        insert(&store, &ConversationId::Group([2; 32]), &text(2, 5), Direction::Incoming);
+        insert(
+            &store,
+            &ConversationId::Group([2; 32]),
+            &text(2, 5),
+            Direction::Incoming,
+        );
         insert(&store, &bob, &text(3, 50), Direction::Outgoing);
         let mut index = store.message_index().unwrap();
         index.sort_by_key(|entry| entry.id);
@@ -2398,7 +2420,15 @@ mod tests {
         insert(&store, &direct(2), &text(1, 10), Direction::Incoming);
         insert(&store, &group, &text(2, 10), Direction::Incoming);
         let history = store
-            .history_within(&Retentions::new(direct(1), HashMap::new()), 20)
+            .history_within(
+                &Retentions::new(
+                    direct(1),
+                    Retention::DEFAULT,
+                    HashMap::new(),
+                    HashMap::new(),
+                ),
+                20,
+            )
             .unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].contact, [2; 32]);

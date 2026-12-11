@@ -195,19 +195,37 @@ pub enum Payload {
     /// Voice call signalling between a caller's device and the callee's devices (SPEC.md §16).
     /// Sent directly, never queued or mailboxed: a ring that arrives late is worthless.
     Call(CallSignal),
-    /// Own-device sync for a freshly linked device: the disappearing-message settings of 1:1
-    /// chats and Notes (their setting messages may already be gone).
-    RetentionSync(Vec<RetentionRecord>),
+    /// Own-device sync of our disappearing-message choices: the default and per-chat choices
+    /// after a change, or all of them (with the contacts' wishes) for a freshly linked device.
+    RetentionSync(RetentionSync),
+    /// From a contact: how long it wants our 1:1 chat to keep messages (its choice for the chat,
+    /// or its default). The shorter of both applies (SPEC.md §6.8).
+    RetentionPreference(TimedRetention),
 }
 
-/// The setting of one 1:1 chat (Notes: our own key) and the message that made it, for
-/// last-write-wins by `(set_at_ms, message_id)`.
+/// A retention choice and when it was made (last write wins).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimedRetention {
+    pub retention: Retention,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetentionSync {
+    /// Our default for 1:1 chats.
+    pub default: Option<TimedRetention>,
+    pub chats: Vec<RetentionRecord>,
+}
+
+/// One 1:1 chat (Notes: our own key). `mine: None` with a time: we chose to follow our
+/// default then. A side whose time is 0 is unknown and changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetentionRecord {
     pub contact: UserKey,
-    pub retention: Retention,
-    pub set_at_ms: u64,
-    pub message_id: MessageId,
+    pub mine: Option<Retention>,
+    pub mine_at_ms: u64,
+    pub theirs: Option<Retention>,
+    pub theirs_at_ms: u64,
 }
 
 pub type CallId = [u8; 16];
@@ -391,7 +409,8 @@ pub enum Body {
     },
     /// A voice call log line (SPEC.md §16); the message id is the call id.
     Call(CallOutcome),
-    /// The chat's new disappearing-message setting (SPEC.md §6.8), shown as a line in the chat.
+    /// A 1:1 chat's line about its new retention (SPEC.md §6.8). Written locally by each device
+    /// (same id on all of them), never sent to a contact; `Outgoing` when our wish decided it.
     Retention(Retention),
 }
 

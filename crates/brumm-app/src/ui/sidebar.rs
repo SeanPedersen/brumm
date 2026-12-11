@@ -55,7 +55,7 @@ pub fn show(
     let frame = egui::Frame::new().fill(theme::SIDEBAR_BG);
     let content = |ui: &mut egui::Ui| {
         view.chat.search.note_open_chat(state.selected);
-        top_bar(ui, state, view);
+        top_bar(ui, state, view, commands);
         if view.chat.search.is_active() {
             if let Some(conversation) = state.selected {
                 let jumped = message_results(ui, state, view, conversation);
@@ -85,14 +85,14 @@ pub fn show(
         .show(ui, content);
 }
 
-fn top_bar(ui: &mut egui::Ui, state: &AppState, view: &mut ViewState) {
+fn top_bar(ui: &mut egui::Ui, state: &AppState, view: &mut ViewState, commands: &mut Vec<Command>) {
     let searching = view.chat.search.is_active();
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(TOP_BAR_PAD_X, TOP_BAR_PAD_Y))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = TOP_BAR_GAP;
-                let menu = icon_slot(ui, |ui| menu_button(ui, state, view));
+                let menu = icon_slot(ui, |ui| menu_button(ui, state, view, commands));
                 // Right-to-left so the field takes exactly the space the end button leaves.
                 // A hand-computed width can overflow and push the panel's minimum up, which
                 // makes a dragged sidebar width creep or snap back.
@@ -343,7 +343,12 @@ fn version_label(ui: &mut egui::Ui) {
     .on_hover_text("App version · build (commit count - commit)");
 }
 
-fn menu_button(ui: &mut egui::Ui, state: &AppState, view: &mut ViewState) {
+fn menu_button(
+    ui: &mut egui::Ui,
+    state: &AppState,
+    view: &mut ViewState,
+    commands: &mut Vec<Command>,
+) {
     egui::menu::MenuButton::from_button(icon_button_widget("☰", 18.0, theme::MUTED_TEXT)).ui(
         ui,
         |ui| {
@@ -404,6 +409,7 @@ fn menu_button(ui: &mut egui::Ui, state: &AppState, view: &mut ViewState) {
                 view.sound_requested = true;
                 ui.close();
             }
+            crate::ui::retention::default_submenu(ui, state, commands);
             let devices = format!("Devices ({})", state.devices.len());
             if ui.button(devices).clicked() {
                 view.devices.open = true;

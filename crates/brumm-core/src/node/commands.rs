@@ -51,7 +51,7 @@ impl Node {
                 limit,
             } => {
                 let page = self.store.conversation_page(&conversation, None, limit)?;
-                let retention = self.retention_of(&conversation)?;
+                let retention = self.retention_view(&conversation)?;
                 self.events.emit(Event::Conversation {
                     conversation,
                     messages: page.messages,
@@ -210,6 +210,7 @@ impl Node {
                 conversation,
                 retention,
             } => self.set_retention(conversation, retention),
+            Command::SetDefaultRetention { retention } => self.set_default_retention(retention),
             Command::SetHistorySharing { group, on } => self
                 .change_group(group, OpKind::SetHistorySharing(on))
                 .map(drop),
@@ -403,7 +404,6 @@ impl Node {
         self.store
             .insert_message(&conversation, &message, Direction::Outgoing, status, None)?;
         self.emit_message_added(conversation, &message, Direction::Outgoing, status)?;
-        self.after_setting_message(&conversation, &message)?;
         self.enqueue_to_user(
             &contact,
             message.id,

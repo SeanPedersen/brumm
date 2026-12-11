@@ -93,7 +93,7 @@ old device:  LinkDevice(link) → certifies the new device, signs DeviceList seq
 new device:  checks the secret, that the seed derives devices.user_key, that the list is valid and lists itself (same Olm + fallback key)
              and the sender (same Olm key as the pre-key) → stores the identity → Reply::Ack { id: link_secret }
 old device:  on ack: adopts the list, then queues to the new device ContactSync per contact,
-             a RetentionSync (§6.8 settings of 1:1 chats and Notes), a HistoryManifest (messages per conversation),
+             a RetentionSync (§6.8: our default, every 1:1 chat's wishes), a HistoryManifest (messages per conversation),
              and History chunks (≤ 32 KiB each; what each chat still keeps by its retention, so Notes in full by
              default), and announces the list to all contacts + own devices
              chunk order = priority: one conversation at a time, most recently active first, newest messages first
@@ -291,25 +291,35 @@ granule position, waveform from the OpusTags comment `BRUMM_WAVEFORM=<100 hex by
   playback. Not yet: browser recording/playback, lock-to-record hands-free, a listened marker.
 
 ### 6.8 Disappearing messages [Retention ✅] (#18)
-Every chat has one setting for how long its messages are kept, and it applies to **everyone in the chat**:
-`Retention { Forever, Days(NonZeroU16) }`; the UI offers 1 day, 1 week, **2 weeks (default)**, 1 month, 3 months,
-1 year, forever. **Notes** default to forever. A message older than `now − retention` (by `sent_at_ms`) is deleted.
-- **1:1 chats and Notes:** either side changes it with a message, `Body::Retention(Retention)` (appended variant), sent
-  through the outbox like text, so the mailbox, transcripts to own devices, history sync and reconcile carry it. Storing
-  it updates `chat_retention` (schema v17) when it is newer by `(sent_at_ms, message id)`: last write wins on every
-  device. The message shows as a system line ("You set messages to disappear after 1 week" / "Messages now disappear
-  after 1 week") and can be neither edited nor quoted. A linked device gets the settings as `Payload::RetentionSync`
-  (own devices only) before its history, because the setting messages may already be pruned.
-- **Groups:** `OpKind::SetRetention(Retention)`, owner and admins only, folded into `GroupState.retention` (appended, so
+Every chat has one outcome for how long its messages are kept, the same for everyone in it:
+`Retention { Forever, Days(NonZeroU16) }`; the UI offers 1 day, 1 week, 2 weeks, 1 month, 3 months, 1 year, forever.
+A message older than `now − retention` (by `sent_at_ms`) is deleted.
+- **1:1 chats: the shorter wish wins.** Each side's wish is its choice for the chat, else its **default for 1:1 chats**
+  (☰ menu, 2 weeks unless changed, synced to own devices). The chat keeps messages for the shorter of both wishes, so
+  nobody keeps them longer than the other side wants. A wish goes to the contact as `Payload::RetentionPreference
+  { retention, at_ms }` whenever it changes (a new default: to every chat that follows it); a new contact hears it only
+  when it is not the standard 2 weeks, because a contact that never said anything counts as the standard 2 weeks.
+  Stored per chat in `retention_choices` (schema v18: `mine` / `theirs`, each last write wins by its time; `mine = NULL`
+  with a time = follow the default); the default lives in `meta`.
+- **Notes** keep their own choice (forever by default); the 1:1 default does not apply to them.
+- **Lines:** when a 1:1 chat's outcome changes, every device writes a local `Body::Retention(effective)` line
+  ("Messages now disappear after 1 week (their choice)"), `Outgoing` when our wish decided it. Its time is the latest
+  known change and its id derives from it, so own devices write the same line. A contact never sends one (refused).
+- **Own devices:** `Payload::RetentionSync { default, chats: [RetentionRecord { contact, mine, mine_at_ms, theirs,
+  theirs_at_ms }] }` after each change of ours, and in full (with the contacts' wishes) to a freshly linked device before
+  its history.
+- **Groups:** `OpKind::SetRetention(Retention)`, owner and admins only, folded into `GroupState.retention` (appended,
   schema v17 re-encodes stored states; checkpoints of older builds no longer decode, and a migrated checkpoint's
-  signature covers the old encoding until the next checkpoint). A `Body::Retention` group message is refused.
-  `chat_retention` caches the folded value.
-- **Pruning** runs at startup, every 10 minutes and right after a setting changes, per chat with its own cutoff
-  (messages, delete tombstones, held edits); the UI reloads the affected chats. A late copy of a message that is already
-  past its chat's cutoff (slow letter, a device that has not pruned yet, history) is not stored; setting messages always
-  are. Duplicate-ciphertext records keep a fixed 60-day window.
-- `Command::SetRetention { conversation, retention }` → `Event::RetentionChanged`; `Event::Conversation` carries the
-  chat's current `retention`. UI: a clock button in the chat header opens the choices (read-only for group members).
+  signature covers the old encoding until the next checkpoint). Cached in `group_retention`. System line as for other
+  group changes.
+- **Pruning** runs at startup, every 10 minutes and right after an outcome got shorter, per chat with its own cutoff
+  (messages, delete tombstones, held edits); the UI reloads the affected chats. A late copy of a message that is
+  already past its chat's cutoff (slow letter, a device that has not pruned yet, history) is not stored. Duplicate-
+  ciphertext records keep a fixed 60-day window.
+- API: `Command::SetRetention { conversation, retention: Option<Retention> }` (`None`: follow the default; groups need
+  `Some`), `Command::SetDefaultRetention`; `Event::RetentionChanged { conversation, retention: RetentionView { effective,
+  mine, theirs, by_them } }`, `Event::DefaultRetention`, and `Event::Conversation` / `Event::Ready` carry them. UI: a
+  clock button in the chat header (summary, "Default (…)" and the presets, the contact's wish), ☰ "Delete messages after…".
 - Deletion is local on each device: a modified client can keep messages, as with any disappearing-messages feature.
 
 ---
@@ -403,8 +413,9 @@ and `relay.primal.net` (each device publishes its own list, max 3).
 - Conversation-scoped rows (`messages`, `reactions`, `image_previews`, `deleted_messages`, `outbox.chat`, meta
   `last_opened`) are keyed by a `ConversationId` stored as `tag byte ‖ 32 bytes` (0 = 1:1 chat or Notes by user key,
   1 = group by `GroupId`), since schema v9. `messages.sender` names a group message's author (NULL in 1:1 chats).
-- **Retention**: per chat (§6.8, `chat_retention`): 2 weeks by default, Notes forever; pruned at startup, every 10 min
-  and when a setting changes.
+- **Retention**: per chat (§6.8, `retention_choices`, `group_retention`): the shorter of both sides' wishes in 1:1 chats
+  (2 weeks unless a user changed their default), Notes forever; pruned at startup, every 10 min and when a chat's
+  outcome got shorter.
 
 ---
 

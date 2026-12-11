@@ -387,9 +387,15 @@ mod tests {
         use crate::retention::Retention;
         const DAY: u64 = 24 * 60 * 60 * 1000;
         let carol = ConversationId::Direct([3; 32]);
+        let one_day = crate::retention::DirectChoices {
+            mine: Some(Retention::PRESETS[0]),
+            theirs: None,
+        };
         let retentions = Retentions::new(
             NOTES,
-            std::collections::HashMap::from([(carol, Retention::PRESETS[0])]),
+            Retention::DEFAULT,
+            std::collections::HashMap::from([(carol, one_day)]),
+            std::collections::HashMap::new(),
         );
         let now = 100 * DAY;
         let index = vec![

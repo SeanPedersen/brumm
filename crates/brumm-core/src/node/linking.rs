@@ -5,9 +5,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{EndpointId, SecretKey};
 
-use super::{
-    LinkTarget, Me, Node, Outcome, PendingLink, history_sync, next_seq, profile_view,
-};
+use super::{LinkTarget, Me, Node, Outcome, PendingLink, history_sync, next_seq, profile_view};
 use crate::{
     api::{DeviceId, Event},
     clock::now_ms,
@@ -23,6 +21,7 @@ use crate::{
     transport::Transport,
     wire::{
         self, Avatar, ContactRecord, Envelope, Frame, LinkSecret, Payload, RejectReason, Reply,
+        RetentionSync,
     },
 };
 
@@ -244,9 +243,9 @@ impl Node {
         }
         self.sync_groups_to_device(entry)?;
         // Ahead of the history, so the new device keeps exactly what each chat keeps.
-        let settings = self.store.retention_records()?;
-        if !settings.is_empty() {
-            self.enqueue_to_device(entry, Payload::RetentionSync(settings))?;
+        let retention = self.retention_snapshot()?;
+        if retention != RetentionSync::default() {
+            self.enqueue_to_device(entry, Payload::RetentionSync(retention))?;
         }
         let history = self.store.history_within(&self.retentions()?, now_ms())?;
         // Ahead of the chunks, so the new device can show per-chat progress.

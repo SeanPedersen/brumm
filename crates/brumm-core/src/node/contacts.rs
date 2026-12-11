@@ -72,6 +72,7 @@ impl Node {
             .crypto
             .adopt(store, device, session)?;
         self.send_own_avatar_to(&profile.user_key())?;
+        self.announce_retention_to(&profile.user_key())?;
         self.flush_outbox()
     }
 
@@ -103,6 +104,7 @@ impl Node {
         me.crypto.adopt(store, from, session)?;
         self.add_contact(&profile)?;
         self.send_own_avatar_to(&profile.user_key())?;
+        self.announce_retention_to(&profile.user_key())?;
         self.flush_outbox()?;
         Ok(Reply::HelloAck { sealed: ack })
     }

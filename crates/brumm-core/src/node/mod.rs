@@ -474,6 +474,13 @@ impl Node {
         let last_opened = self.store.last_opened().unwrap_or(None);
         let groups = self.store.group_views().unwrap_or_default();
         let invitations = self.store.invitations().unwrap_or_default();
+        let default_retention = self
+            .store
+            .default_retention()
+            .unwrap_or_default()
+            .map_or(crate::retention::Retention::DEFAULT, |default| {
+                default.retention
+            });
         self.events.emit(Event::Ready {
             profile,
             contacts,
@@ -481,6 +488,7 @@ impl Node {
             last_opened,
             groups,
             invitations,
+            default_retention,
         });
         for (user, image) in self.store.avatars().unwrap_or_default() {
             self.emit_avatar(&user, &image);

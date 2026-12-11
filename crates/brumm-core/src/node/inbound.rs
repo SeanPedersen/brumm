@@ -160,7 +160,10 @@ impl Node {
                 self.receive_group_welcome(owner, *welcome)?
             }
             (Payload::GroupSync(sync), true) => self.receive_group_sync(*sync)?,
-            (Payload::RetentionSync(records), true) => self.receive_retention_sync(records)?,
+            (Payload::RetentionSync(sync), true) => self.receive_retention_sync(sync)?,
+            (Payload::RetentionPreference(wish), false) => {
+                self.receive_retention_preference(owner, wish)?
+            }
             (Payload::Call(signal), false) => self.receive_call_signal(from, owner, signal)?,
             (payload, _) => {
                 tracing::warn!(
@@ -183,7 +186,11 @@ impl Node {
 
     fn receive_chat(&mut self, contact: UserKey, message: ChatMessage) -> Result<bool> {
         let conversation = ConversationId::Direct(contact);
-        if !message.body.is_valid() || self.store.contact(&contact)?.is_none() {
+        // Retention lines are written by each device itself, never sent by a contact.
+        if !message.body.is_valid()
+            || matches!(message.body, wire::Body::Retention(_))
+            || self.store.contact(&contact)?.is_none()
+        {
             return Ok(false);
         }
         if self.expired(&conversation, &message)? {
@@ -202,7 +209,6 @@ impl Node {
                 Direction::Incoming,
                 DeliveryStatus::Delivered,
             )?;
-            self.after_setting_message(&conversation, &message)?;
         }
         Ok(true)
     }
@@ -229,7 +235,6 @@ impl Node {
                 Direction::Outgoing,
                 DeliveryStatus::Delivered,
             )?;
-            self.after_setting_message(&conversation, &message)?;
         }
         Ok(true)
     }
@@ -390,7 +395,6 @@ impl Node {
                 None,
             )?;
             if inserted {
-                self.after_setting_message(&conversation, &item.message)?;
                 if !changed.contains(&conversation) {
                     changed.push(conversation);
                 }

@@ -45,16 +45,18 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   `store/replies.rs`); quotes resolve at load time to `MessageView.reply: ReplyView` (`Live` follows edits, `Deleted`, `Unavailable`
   = sender's snapshot). UI: menu "Reply" + swipe left on touch (`chat.rs handle_swipe_to_reply`), banner `editing::Replying`,
   quote block in `bubble.rs` (`QUOTE_BLOCK_HEIGHT` is part of `estimated_height`), click on a live quote jumps via `search.reveal`.
-- **Disappearing messages done** (#18, SPEC.md §6.8): one setting per chat for everyone in it, `Retention { Forever,
-  Days(n) }` (pure `retention.rs`: presets 1d/1w/2w/1m/3m/1y/forever, default 2 weeks, Notes forever, `Retentions` = stored
-  + defaults). 1:1/Notes: `Command::SetRetention` sends a `Body::Retention` message (appended variant, a system line,
-  `MessageView.retention`); `Store::insert_message` applies it to `chat_retention` (schema v17, `store/retention.rs`), last
-  write wins by `(sent_at_ms, id)`. Groups: `OpKind::SetRetention` (admins), `GroupState.retention` (appended; v17 re-encodes
-  stored states, old checkpoints no longer decode), cached in `chat_retention` by `save_group_state`. A linked device gets
-  `Payload::RetentionSync` before its history. `node/retention.rs`: per-chat pruning (startup, every 10 min, right after a
-  change → `ConversationsChanged`), `expired()` refuses late copies of expired messages (never setting messages).
-  Reconcile compares `reconcile::window` per chat (edge `min(1 day, retention/8)`, `SyncDigest.reference_ms`).
-  `Event::Conversation.retention` + `Event::RetentionChanged`; UI: clock button in the chat header (`ui/retention.rs`).
+- **Disappearing messages done** (#18, SPEC.md §6.8): `Retention { Forever, Days(n) }`, presets 1d/1w/2w/1m/3m/1y/forever.
+  1:1 chats: **the shorter of both sides' wishes applies**; a wish = the chat's choice, else our default for 1:1 chats
+  (☰ "Delete messages after…", 2 weeks, `meta`). Pure rules in `retention.rs` (`DirectChoices::decide`, `Retentions`; a
+  contact that never said anything counts as 2 weeks, Notes default forever and ignore the default). Wishes go to the
+  contact as `Payload::RetentionPreference` when they change (new contacts only if not 2 weeks), to own devices as
+  `Payload::RetentionSync` (in full to a linked device). `retention_choices` (schema v18: mine/theirs, each LWW by time),
+  `group_retention` caches groups' `OpKind::SetRetention` (admins; `GroupState.retention` appended in v17, old checkpoints
+  no longer decode). When a 1:1 outcome changes each device writes a local `Body::Retention` line (deterministic id;
+  refused from contacts). `node/retention.rs`: per-chat pruning (startup, every 10 min, when an outcome got shorter →
+  `ConversationsChanged`), `expired()` refuses late copies. Reconcile compares `reconcile::window` per chat.
+  API: `SetRetention { retention: Option }`, `SetDefaultRetention`, `RetentionChanged(RetentionView { effective, mine,
+  theirs, by_them })`, `DefaultRetention`; UI `ui/retention.rs` (header clock menu, ☰ submenu, line text).
 - **Rich messages done:** inline files (`Body::File`, ≤ 10 MiB, one sealed envelope; > `MAX_MAILBOX_BYTES`
   is only delivered while both are online), "delete for everyone" (`Payload::Delete` / own-device `DeleteSync`),
   profile photos (`Payload::Avatar`, ≤ 24 KiB, stored in the `avatars` table, schema v5 upgrades v4 in place),
@@ -267,8 +269,8 @@ crates/brumm-core/        no UI; everything async/network/storage
   src/node/edits.rs       edit own text messages: apply locally, reset ticks, send Edit / EditSync; receive_edit
   src/node/drain.rs       shutdown: post the whole outbox to the Nostr relays, capped wait
   src/retention.rs        disappearing messages (pure): Retention, presets, labels, Retentions (stored + defaults)
-  src/node/retention.rs   set a chat's retention, take in settings, refuse expired copies, per-chat pruning
-  src/store/retention.rs  chat_retention table, prune per chat, history within retention, v17 group-state upgrade
+  src/node/retention.rs   our wishes + default, contacts' wishes, outcome lines, refuse expired copies, per-chat pruning
+  src/store/retention.rs  retention_choices / group_retention / default, prune per chat, history within retention, v17+v18 upgrades
   src/node/calls/         voice calls: signalling, timers, media connection (mod), datagram loop (media)
   src/call/               pure call parts: session (state machine), frame, jitter, audio (CallAudio boundary)
   src/voice/              voice messages (pure): Ogg Opus file format, probe (duration, waveform), packets
@@ -299,7 +301,7 @@ crates/brumm-core/        no UI; everything async/network/storage
   tests/groups.rs         e2e: groups (kick, succession, catch-up, Nostr only, own devices, announcement)
   tests/large_group.rs    e2e: 1 000 generated members + 4 real nodes (pointer joins, blobs at size, peer ranking)
   tests/calls.rs          e2e: call with synthetic audio, mute, decline, no answer, offline, answered elsewhere, busy
-  tests/retention.rs      e2e: setting reaches the contact + prunes, linked device gets settings, group admins only
+  tests/retention.rs      e2e: shorter wish wins + prunes, default + new contacts, linked device gets wishes, group admins only
   tests/edits.rs          e2e: edit reaches contact + ticks restart, offline contact via mailbox, own devices + Notes, replies (live / edited / deleted quote)
   tests/consistency.rs    e2e: lost envelopes/deletes/sessions repaired, mailbox notes once + in order
                           (simulates losses by editing a stopped node's DB, `Stopped::sql`)
@@ -345,7 +347,7 @@ crates/brumm-app/         eframe binary `brumm` (desktop + browser); index.html 
                           chat_search.rs (query, snippets, jump target), time_fmt.rs
                           (jiff 1.0 local time)
                           editing.rs (composer edit mode: Editing state + banner),
-                          retention.rs (header clock button + choices, setting line text),
+                          retention.rs (header clock menu, ☰ default submenu, retention line text),
                           bubble.rs (text/image/file-card bubble + clickable links + selection chrome + context menu),
                           markdown/ (parse: pure markdown → Doc, layout: Doc → galleys + decorations, fonts: bold face),
                           composer.rs (growing one-line pill, emoji, attach), emoji.rs (picker, insert at

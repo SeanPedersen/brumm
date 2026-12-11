@@ -184,10 +184,16 @@ pub enum Command {
         group: GroupId,
         on: bool,
     },
-    /// How long a chat keeps its messages, for everyone in it (groups: owner/admin only).
+    /// Our wish for how long a chat keeps its messages. 1:1 chats: `None` follows our default, and
+    /// the shorter of both sides' wishes applies. Groups (owner/admin only) need `Some`.
     /// Answered with [`Event::RetentionChanged`].
     SetRetention {
         conversation: ConversationId,
+        retention: Option<Retention>,
+    },
+    /// Our default for 1:1 chats without a choice of their own. Answered with
+    /// [`Event::DefaultRetention`].
+    SetDefaultRetention {
         retention: Retention,
     },
     /// Owner/admin: newcomers get the last days of history from the admin who adds them.
@@ -255,6 +261,8 @@ pub enum Event {
         /// Groups we are or were in (their cached state, no op log).
         groups: Vec<GroupView>,
         invitations: Vec<GroupInvitationView>,
+        /// Our default for 1:1 chats.
+        default_retention: Retention,
     },
     /// `seed_phrase` is set only for brand-new identities (to show once for backup).
     IdentityCreated {
@@ -277,8 +285,8 @@ pub enum Event {
         conversation: ConversationId,
         messages: Vec<MessageView>,
         has_older: bool,
-        /// How long this chat keeps its messages.
-        retention: Retention,
+        /// How long this chat keeps its messages, and whose wish decided it.
+        retention: RetentionView,
     },
     /// Messages right before the oldest one the UI has, oldest first.
     OlderMessages {
@@ -373,11 +381,13 @@ pub enum Event {
     },
     /// A group was created, joined or changed (name, roles, our status, …).
     GroupChanged(GroupView),
-    /// A chat's disappearing-message setting changed (by us, the other side or an admin).
+    /// A chat's disappearing-message wishes or outcome changed (ours, the other side's, an admin's).
     RetentionChanged {
         conversation: ConversationId,
-        retention: Retention,
+        retention: RetentionView,
     },
+    /// Our default for 1:1 chats.
+    DefaultRetention(Retention),
     /// Pending group invitations, newest first (replaces the previous list).
     GroupInvitations(Vec<GroupInvitationView>),
     Members {
@@ -399,6 +409,17 @@ pub enum GroupStatus {
     Left,
     /// An admin removed us.
     Removed,
+}
+
+/// A chat's retention. 1:1 chats: `mine` is our choice for it (`None`: our default), `theirs` the
+/// contact's wish (`None`: never said, the standard default). Groups and Notes: both `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetentionView {
+    pub effective: Retention,
+    pub mine: Option<Retention>,
+    pub theirs: Option<Retention>,
+    /// The contact's wish was shorter than ours and decided it.
+    pub by_them: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

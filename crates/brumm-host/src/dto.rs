@@ -351,9 +351,9 @@ impl From<&MessageView> for Message {
             },
             // A disappearing-message setting line arrives without text.
             text: match message.retention {
-                Some(retention) => retention.change_line(
-                    (message.direction == CoreDirection::Outgoing).then_some("You"),
-                ),
+                Some(retention) => {
+                    retention.direct_line(message.direction == CoreDirection::Incoming)
+                }
                 None => message.text.clone(),
             },
             file: message.attachment.as_ref().map(|file| File {

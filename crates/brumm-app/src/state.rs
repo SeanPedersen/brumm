@@ -15,7 +15,8 @@ use std::{
 use brumm_core::{
     api::{
         CallView, Command, ContactView, ConversationId, DeviceView, Event, GroupId,
-        GroupInvitationView, GroupView, MemberView, MessageView, ProfileView, Retention, Trust,
+        GroupInvitationView, GroupView, MemberView, MessageView, ProfileView, Retention,
+        RetentionView, Trust,
     },
     identity::UserKey,
     wire::MessageId,
@@ -121,8 +122,10 @@ pub struct AppState {
     pub(crate) pending_previews: VecDeque<PendingPreview>,
     /// The call ringing, running or just ended (the call bar clears an ended one).
     pub call: Option<CallView>,
-    /// How long each opened (or changed) chat keeps its messages.
-    pub retentions: HashMap<ConversationId, Retention>,
+    /// How long each opened (or changed) chat keeps its messages, and whose wish decided it.
+    pub retentions: HashMap<ConversationId, RetentionView>,
+    /// Our default for 1:1 chats without a choice of their own.
+    pub default_retention: Retention,
 }
 
 /// One photo whose bytes arrived and still need a bubble-sized preview.
@@ -317,8 +320,10 @@ impl AppState {
                 last_opened,
                 groups,
                 invitations,
+                default_retention,
             } => {
                 self.ready = true;
+                self.default_retention = default_retention;
                 self.profile = profile;
                 self.groups = groups.into_iter().map(|group| (group.id, group)).collect();
                 self.invitations = invitations;
@@ -566,6 +571,7 @@ impl AppState {
             } => {
                 self.retentions.insert(conversation, retention);
             }
+            Event::DefaultRetention(retention) => self.default_retention = retention,
             Event::GroupInvitations(invitations) => self.invitations = invitations,
             Event::CallChanged(call) => self.call = Some(call),
             Event::Members {
@@ -756,6 +762,13 @@ mod tests {
 
     use super::*;
 
+    const DEFAULT_VIEW: RetentionView = RetentionView {
+        effective: Retention::DEFAULT,
+        mine: None,
+        theirs: None,
+        by_them: false,
+    };
+
     fn chat(byte: u8) -> ConversationId {
         ConversationId::Direct([byte; 32])
     }
@@ -807,6 +820,7 @@ mod tests {
                 last_opened,
                 groups: Vec::new(),
                 invitations: Vec::new(),
+                default_retention: Retention::DEFAULT,
             },
             &egui::Context::default(),
         );
@@ -863,7 +877,7 @@ mod tests {
                     conversation: open,
                     messages: vec![message(open, 1)],
                     has_older: false,
-                    retention: Retention::DEFAULT,
+                    retention: DEFAULT_VIEW,
                 },
                 &ctx,
             );
@@ -891,7 +905,7 @@ mod tests {
                 conversation: bob,
                 messages: vec![message(bob, 3), message(bob, 4)],
                 has_older: true,
-                retention: Retention::DEFAULT,
+                retention: DEFAULT_VIEW,
             },
             &ctx,
         );
@@ -932,7 +946,7 @@ mod tests {
                 conversation: bob,
                 messages: vec![message(bob, 10), message(bob, 20), message(bob, 30)],
                 has_older: false,
-                retention: Retention::DEFAULT,
+                retention: DEFAULT_VIEW,
             },
             &ctx,
         );
@@ -960,7 +974,7 @@ mod tests {
                 conversation: bob,
                 messages: vec![message(bob, 10), message(bob, 20)],
                 has_older: true,
-                retention: Retention::DEFAULT,
+                retention: DEFAULT_VIEW,
             },
             &ctx,
         );
