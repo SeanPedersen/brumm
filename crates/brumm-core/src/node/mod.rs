@@ -29,6 +29,7 @@ mod history_sync;
 mod inbound;
 mod linking;
 mod logout;
+mod posting;
 mod presence;
 mod reconcile;
 mod retention;
@@ -145,7 +146,7 @@ pub async fn run(
             Some(letter) = node.group_letters_rx.recv() => node.receive_group_letter(letter),
             Some(event) = node.gossip_rx.recv() => node.handle_gossip(event),
             _ = group_tick.tick() => node.group_tick(),
-            _ = retry.tick() => node.flush_outbox(),
+            _ = retry.tick() => node.retry_tick(),
             _ = prune.tick() => node.prune(),
             _ = reconcile.tick() => node.reconcile_tick(),
         };
@@ -309,12 +310,18 @@ struct Node {
     pending_hellos: HashMap<EndpointId, Session>,
     pending_links: HashMap<EndpointId, PendingLink>,
     in_flight: HashSet<(EndpointId, EnvelopeId)>,
-    /// Envelopes currently being posted to a mailbox.
-    mailboxing: HashSet<(EndpointId, EnvelopeId)>,
+    /// Queued envelopes their device answered without an ack, and when to try again.
+    refused: HashMap<(EndpointId, EnvelopeId), crate::backoff::Retry>,
+    retry_backoff: crate::backoff::Backoff,
+    /// Envelopes on their way to a mailbox (queue, posts in flight, backoff).
+    posting: posting::Posting,
     /// When we last restarted the session to a device that could not decrypt (Unix ms).
     fresh_sessions: HashMap<EndpointId, u64>,
     reconcile: reconcile::ReconcileState,
     reconcile_interval: Duration,
+    /// `sent_at_ms` of the last message written here: the next one is strictly later, so a
+    /// burst keeps its order on every device (a tie would fall back to arrival order).
+    last_written_ms: u64,
     inbound_tx: mpsc::Sender<InboundRequest>,
     inbound_rx: mpsc::Receiver<InboundRequest>,
     outcomes_tx: mpsc::UnboundedSender<Outcome>,
@@ -361,6 +368,7 @@ impl Node {
             config.reconcile_interval,
         );
         node.group_timing = config.group_timing;
+        node.retry_backoff = delivery::retry_backoff(config.retry_interval);
         node.call_audio = config.call_audio.clone();
         node.call_timing = config.call_timing;
         #[cfg(not(target_family = "wasm"))]
@@ -393,10 +401,13 @@ impl Node {
             pending_hellos: HashMap::new(),
             pending_links: HashMap::new(),
             in_flight: HashSet::new(),
-            mailboxing: HashSet::new(),
+            refused: HashMap::new(),
+            retry_backoff: delivery::retry_backoff(DEFAULT_RETRY_INTERVAL),
+            posting: posting::Posting::default(),
             fresh_sessions: HashMap::new(),
             reconcile: reconcile::ReconcileState::default(),
             reconcile_interval,
+            last_written_ms: 0,
             inbound_tx,
             inbound_rx,
             outcomes_tx,
@@ -689,7 +700,15 @@ async fn shutdown_network(me: Option<Me>, link_target: Option<LinkTarget>) {
 /// Next device-list sequence number: strictly increasing, and time-based so that a device
 /// restored from the seed phrase supersedes lists it never saw.
 fn next_seq(current: u64) -> u64 {
-    (current + 1).max(crate::clock::now_ms())
+    crate::clock::now_ms_after(current)
+}
+
+impl Node {
+    /// Timestamp for a message written on this device now (see `last_written_ms`).
+    pub(super) fn next_written_ms(&mut self) -> u64 {
+        self.last_written_ms = crate::clock::now_ms_after(self.last_written_ms);
+        self.last_written_ms
+    }
 }
 
 fn profile_view(profile: &Profile) -> ProfileView {

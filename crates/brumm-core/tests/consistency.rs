@@ -214,3 +214,124 @@ async fn notes_through_the_mailbox_arrive_once_and_in_order() {
     phone.wait_texts(notes, &expected).await;
     laptop.wait_texts(notes, &expected).await;
 }
+
+/// Own-device rounds only when contact triggers them, never from the periodic tick.
+const RARE_ROUNDS: Duration = Duration::from_secs(60 * 60);
+/// Longer than the transport's connect timeout (5 s): a digest to an offline device has failed.
+const STARTUP_ROUND_FAILED: Duration = Duration::from_secs(8);
+/// How long the receiver below fails to store the message.
+const LOCAL_FAILURE: Duration = Duration::from_secs(3);
+
+/// A receiver that fails locally answers `TryLater`; the retried ciphertext must then be
+/// applied, not acked as already seen (its first decryption used up the message key).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_receiver_failed_to_store_is_stored_on_the_retry() {
+    let mut alice = TestNode::spawn("try-later-alice");
+    let mut bob = TestNode::spawn("try-later-bob");
+    let alice_key = alice.create_identity("Alice").await;
+    let bob_key = bob.create_identity("Bob").await;
+    let link = alice.create_invite().await;
+    bob.send(Command::AcceptInvite { link });
+    bob.contact_added().await;
+    alice.contact_added().await;
+    bob.send_text(alice_key, "hi").await;
+    assert_eq!(alice.received_text().await, "hi");
+
+    let bob_offline = bob.stop().await;
+    let text = "while your disk was full";
+    bob_offline.refuse_to_store(
+        text,
+        Some(common::now_ms() + LOCAL_FAILURE.as_millis() as u64),
+    );
+    let mut bob = bob_offline.start();
+    bob.ready().await;
+    let sent = alice.send_text(bob_key, text).await;
+    alice.delivered(sent).await;
+    assert_eq!(bob.received_text().await, text);
+}
+
+/// The phone holds a note the laptop lacks, and the laptop has an envelope for the phone that
+/// stays queued (the phone answers it with `TryLater`). The phone starts while the laptop is
+/// offline, so its startup round goes nowhere. Its next round must start as soon as the laptop
+/// shows up (a frame the phone cannot accept still shows that), and the laptop must answer it
+/// despite its queue (the asking side would never learn that its digest was ignored).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_only_one_device_has_is_repaired_while_the_other_has_mail_queued() {
+    let (mut laptop, mut phone, notes) = linked_pair("queued-answer", None).await;
+    let one = laptop.send_text(notes, "one").await;
+    assert_eq!(phone.message_added(Direction::Outgoing).await, "one");
+    laptop.delivered(one).await;
+
+    // The phone writes a note the laptop never gets.
+    let laptop_offline = laptop.stop().await;
+    phone.send_text(notes, "from the phone").await;
+    let phone_offline = phone.stop().await;
+    assert_eq!(phone_offline.sql("DELETE FROM outbox"), 1);
+
+    // The laptop writes one the phone cannot store, so it stays queued for the phone.
+    let mut laptop = laptop_offline.start_reconciling_every(RARE_ROUNDS);
+    laptop.ready().await;
+    laptop.send_text(notes, "from the laptop").await;
+    let laptop_offline = laptop.stop().await;
+    phone_offline.refuse_to_store("from the laptop", None);
+
+    let mut phone = phone_offline.start_reconciling_every(RARE_ROUNDS);
+    phone.ready().await;
+    tokio::time::sleep(STARTUP_ROUND_FAILED).await;
+    let mut laptop = laptop_offline.start_reconciling_every(RARE_ROUNDS);
+    laptop
+        .wait_texts(notes, &["one", "from the phone", "from the laptop"])
+        .await;
+    drop(phone);
+}
+
+/// Notes written in a burst share no timestamp, so every device shows them in writing order
+/// (a tie would fall back to each device's own arrival order).
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_written_in_a_burst_keep_their_order_everywhere() {
+    const BURST: usize = 20;
+    let (mut laptop, mut phone, notes) = linked_pair("burst", None).await;
+    let written: Vec<String> = (0..BURST).map(|n| format!("note {n}")).collect();
+    for text in &written {
+        laptop.send_text(notes, text).await;
+    }
+    assert_eq!(
+        laptop.sql_number("SELECT count(DISTINCT sent_at_ms) FROM messages"),
+        BURST as i64,
+        "every note has its own timestamp"
+    );
+    let expected: Vec<&str> = written.iter().map(String::as_str).collect();
+    phone.wait_texts(notes, &expected).await;
+}
+
+/// The laptop has an envelope the phone keeps refusing (`TryLater`), and a note whose envelope
+/// got lost. The refused envelope must not stop the consistency check for good: once it was
+/// refused a few times, the round runs and the lost note reaches the phone, although the
+/// repair carries the unstorable note too (one bad item must not keep its chunk out).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_check_runs_past_an_envelope_the_other_device_keeps_refusing() {
+    let (mut laptop, phone, notes) = linked_pair("refused-check", None).await;
+    let phone_offline = phone.stop().await;
+    phone_offline.refuse_to_store("poison", None);
+    // The lowest id: it comes first in the repair, ahead of the note that must get through.
+    laptop.send(Command::SendText {
+        conversation: ConversationId::Direct(notes),
+        text: "poison".into(),
+        id: Some([0; 16]),
+    });
+    laptop.message_added(Direction::Outgoing).await;
+    let lost = laptop.send_text(notes, "lost on the way").await;
+    let laptop_offline = laptop.stop().await;
+    let lost_hex: String = lost.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        laptop_offline.sql(&format!(
+            "DELETE FROM outbox WHERE hex(envelope_id) = upper('{lost_hex}')"
+        )),
+        1,
+        "the note's transcript"
+    );
+
+    let _laptop = laptop_offline.start();
+    let mut phone = phone_offline.start();
+    phone.wait_texts(notes, &["lost on the way"]).await;
+}

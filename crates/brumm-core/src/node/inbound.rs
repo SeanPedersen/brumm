@@ -1,6 +1,7 @@
 //! Inbound frames and mailbox letters: dispatch, decryption of sealed envelopes and applying
-//! their payloads. Every successfully processed ciphertext is remembered so a retried copy is
-//! acked again instead of failing to decrypt (its message key is already used). Envelopes that
+//! their payloads. Every decrypted ciphertext is remembered so a retried copy is acked again
+//! instead of failing to decrypt (its message key is already used); until its payload was
+//! applied, the plaintext is kept with it, so a retry after `TryLater` applies it. Envelopes that
 //! arrive via the mailbox are acknowledged with a `Payload::Receipt` (never for receipts).
 //!
 //! Only a payload we refuse is answered with the final `InvalidMessage`. A ciphertext no session
@@ -16,7 +17,8 @@ use crate::{
     clock::now_ms,
     crypto::Sealed,
     identity::{DeviceList, UserKey},
-    mailbox::MailboxDelivery,
+    mailbox::{self, MailboxDelivery},
+    store::{PendingEnvelope, SeenCiphertext},
     transport::InboundRequest,
     wire::{
         self, Avatar, ChatMessage, ContactRecord, Envelope, Frame, HistoryItem, Payload,
@@ -47,11 +49,10 @@ impl Node {
                 sealed,
             } => self.accept_link(from, link_secret, &sealed),
             Frame::Sealed(sealed) => {
-                let processed = self.receive_sealed(from, &sealed)?;
-                if matches!(processed.reply, Reply::Ack { .. }) {
-                    self.own_device_reachable(from)?;
-                }
-                Ok(processed.reply)
+                let processed = self.receive_sealed(from, &sealed, Via::Direct);
+                // The connection is authenticated as `from`: it is online, whatever we answer.
+                self.own_device_reachable(from)?;
+                Ok(processed?.reply)
             }
             Frame::GroupLog(request) => self.serve_group_log(from, request),
             Frame::BlobGet { hash, offset, len } => self.serve_blob(from, hash, offset, len),
@@ -59,10 +60,19 @@ impl Node {
     }
 
     pub(super) fn receive_letter(&mut self, letter: MailboxDelivery) -> Result<()> {
-        self.store.advance_mailbox_since(letter.posted_at_secs)?;
-        let processed = self.receive_sealed(letter.from, &letter.sealed)?;
+        let posted_at_secs = mailbox::letter_mark_secs(letter.posted_at_secs, now_ms());
+        self.store.advance_mailbox_since(posted_at_secs)?;
+        let processed = match self.receive_sealed(letter.from, &letter.sealed, Via::Mailbox) {
+            Ok(processed) => processed,
+            // A local failure, not the user's concern: a decrypted envelope stays pending and
+            // is applied by `retry_pending_envelopes` (the sender posts a letter only once).
+            Err(err) => {
+                tracing::warn!(from = %letter.from, ?err, "mailbox letter could not be processed");
+                return Ok(());
+            }
+        };
         if matches!(processed.reply, Reply::Ack { .. }) {
-            self.own_device_posted(&letter.from, letter.posted_at_secs)?;
+            self.own_device_posted(&letter.from, posted_at_secs)?;
         }
         match processed.reply {
             Reply::Ack { id } if processed.wants_receipt => {
@@ -76,7 +86,7 @@ impl Node {
         }
     }
 
-    fn receive_sealed(&mut self, from: EndpointId, sealed: &Sealed) -> Result<Processed> {
+    fn receive_sealed(&mut self, from: EndpointId, sealed: &Sealed, via: Via) -> Result<Processed> {
         let rejected = |reason| Processed {
             reply: Reply::Rejected(reason),
             wants_receipt: false,
@@ -85,7 +95,6 @@ impl Node {
         if me.revoked {
             return Ok(rejected(RejectReason::UnknownSender));
         }
-        let my_key = me.user_key();
         let (Some(owner), Some(entry)) = (
             self.store.device_owner(&from)?,
             self.store.device_entry(&from)?,
@@ -93,29 +102,93 @@ impl Node {
             return Ok(rejected(RejectReason::UnknownSender));
         };
         let hash = *blake3::hash(&sealed.ciphertext).as_bytes();
-        if let Some(id) = self.store.seen_ciphertext(&hash)? {
+        let plaintext = match self.store.seen_ciphertext(&hash)? {
             // Already processed (and receipted, if it came via the mailbox).
-            return Ok(Processed {
-                reply: Reply::Ack { id },
-                wants_receipt: false,
-            });
-        }
-        let Self { store, me, .. } = self;
-        let Some(plaintext) = me.as_mut().expect("checked above").crypto.open(
-            store,
-            &from,
-            &entry.cert.olm_identity_key,
-            sealed,
-        )?
-        else {
-            tracing::info!(%from, "no session opens this envelope");
-            return Ok(rejected(RejectReason::Undecryptable));
+            Some(SeenCiphertext::Processed(id)) => {
+                return Ok(Processed {
+                    reply: Reply::Ack { id },
+                    wants_receipt: false,
+                });
+            }
+            // Decrypted before, but processing failed here (`TryLater`): apply it now.
+            Some(SeenCiphertext::Pending(plaintext)) => plaintext,
+            None => {
+                let Self { store, me, .. } = self;
+                let Some(plaintext) = me.as_mut().expect("checked above").crypto.open(
+                    store,
+                    &from,
+                    &entry.cert.olm_identity_key,
+                    sealed,
+                )?
+                else {
+                    tracing::info!(%from, "no session opens this envelope");
+                    return Ok(rejected(RejectReason::Undecryptable));
+                };
+                plaintext
+            }
         };
-        let envelope: Envelope = wire::decode(&plaintext)?;
-        self.store
-            .remember_ciphertext(&hash, &envelope.id, now_ms())?;
+        let pending = PendingEnvelope {
+            from,
+            plaintext,
+            via_mailbox: via == Via::Mailbox,
+        };
+        self.process_plaintext(&hash, owner, &pending)
+    }
 
-        let from_own_device = owner == my_key;
+    /// Applies a decrypted envelope. Kept as pending until that succeeded: its message key is
+    /// used up, so a retry cannot decrypt it again.
+    fn process_plaintext(
+        &mut self,
+        hash: &[u8; 32],
+        owner: UserKey,
+        pending: &PendingEnvelope,
+    ) -> Result<Processed> {
+        let envelope: Envelope = wire::decode(&pending.plaintext)?;
+        self.store
+            .remember_ciphertext(hash, &envelope.id, pending, now_ms())?;
+        let from_own_device = owner == self.me()?.user_key();
+        let processed = self.apply_envelope(pending.from, owner, from_own_device, envelope)?;
+        self.store.ciphertext_processed(hash)?;
+        Ok(processed)
+    }
+
+    /// Applies again what failed locally before (retry tick). Needed for letters: their sender
+    /// posts once and never retries through the mailbox. One from a device we no longer know
+    /// is dropped.
+    pub(super) fn retry_pending_envelopes(&mut self) -> Result<()> {
+        if self.me.as_ref().is_none_or(|me| me.revoked) {
+            return Ok(());
+        }
+        for (hash, pending) in self.store.pending_envelopes()? {
+            let Some(owner) = self.store.device_owner(&pending.from)? else {
+                self.store.ciphertext_processed(&hash)?;
+                continue;
+            };
+            let processed = match self.process_plaintext(&hash, owner, &pending) {
+                Ok(processed) => processed,
+                Err(err) => {
+                    tracing::debug!(from = %pending.from, ?err, "pending envelope failed again");
+                    continue;
+                }
+            };
+            if let Reply::Ack { id } = processed.reply
+                && pending.via_mailbox
+                && processed.wants_receipt
+            {
+                self.enqueue_receipt(&pending.from, vec![id])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a decrypted envelope from `from`, a device of `owner`.
+    fn apply_envelope(
+        &mut self,
+        from: EndpointId,
+        owner: UserKey,
+        from_own_device: bool,
+        envelope: Envelope,
+    ) -> Result<Processed> {
         let wants_receipt = !matches!(envelope.payload, Payload::Receipt(_));
         let accepted = match (envelope.payload, from_own_device) {
             (Payload::Receipt(ids), _) => {
@@ -180,7 +253,10 @@ impl Node {
                 wants_receipt,
             }
         } else {
-            rejected(RejectReason::InvalidMessage)
+            Processed {
+                reply: Reply::Rejected(RejectReason::InvalidMessage),
+                wants_receipt: false,
+            }
         })
     }
 
@@ -374,32 +450,22 @@ impl Node {
     pub(super) fn insert_history(&mut self, items: Vec<HistoryItem>) -> Result<Vec<HistoryItem>> {
         let mut refused = Vec::new();
         let mut changed = Vec::new();
+        // One item that cannot be stored must not keep the others of its chunk out: store what
+        // we can, then fail, so the envelope stays pending and only that item is tried again.
+        let mut first_error = None;
         for item in items {
-            if !item.message.body.is_valid() {
-                continue;
-            }
-            let direction = if item.outgoing {
-                Direction::Outgoing
-            } else {
-                Direction::Incoming
-            };
-            let conversation = ConversationId::Direct(item.contact);
-            if self.expired(&conversation, &item.message)? {
-                continue;
-            }
-            let inserted = self.store.insert_message(
-                &conversation,
-                &item.message,
-                direction,
-                DeliveryStatus::Delivered,
-                None,
-            )?;
-            if inserted {
-                if !changed.contains(&conversation) {
-                    changed.push(conversation);
+            match self.insert_history_item(&item) {
+                Ok(Stored::Inserted(conversation)) => {
+                    if !changed.contains(&conversation) {
+                        changed.push(conversation);
+                    }
                 }
-            } else if !self.store.message_exists(&conversation, &item.message.id)? {
-                refused.push(item);
+                Ok(Stored::Refused) => refused.push(item),
+                Ok(Stored::Skipped) => {}
+                Err(err) => {
+                    tracing::warn!(?err, "could not store a history item");
+                    first_error.get_or_insert(err);
+                }
             }
         }
         if !changed.is_empty() {
@@ -409,8 +475,58 @@ impl Node {
             self.events.emit(Event::ConversationsChanged(changed));
         }
         self.refresh_history_sync()?;
-        Ok(refused)
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(refused),
+        }
     }
+
+    fn insert_history_item(&mut self, item: &HistoryItem) -> Result<Stored> {
+        if !item.message.body.is_valid() {
+            return Ok(Stored::Skipped);
+        }
+        let direction = if item.outgoing {
+            Direction::Outgoing
+        } else {
+            Direction::Incoming
+        };
+        let conversation = ConversationId::Direct(item.contact);
+        if self.expired(&conversation, &item.message)? {
+            return Ok(Stored::Skipped);
+        }
+        let inserted = self.store.insert_message(
+            &conversation,
+            &item.message,
+            direction,
+            DeliveryStatus::Delivered,
+            None,
+        )?;
+        Ok(if inserted {
+            Stored::Inserted(conversation)
+        } else if self.store.message_exists(&conversation, &item.message.id)? {
+            Stored::Skipped
+        } else {
+            Stored::Refused
+        })
+    }
+}
+
+/// What became of one history item.
+enum Stored {
+    Inserted(ConversationId),
+    /// Deleted here before: never re-inserted.
+    Refused,
+    /// Invalid, expired, or already stored.
+    Skipped,
+}
+
+/// How a sealed envelope reached us.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// Over a connection: the reply goes back to the sender.
+    Direct,
+    /// A mailbox letter: acknowledged with a `Payload::Receipt`.
+    Mailbox,
 }
 
 /// Result of processing one sealed envelope.

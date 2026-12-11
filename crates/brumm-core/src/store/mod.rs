@@ -32,14 +32,15 @@ use crate::{
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
 /// tables, [`groups::GROUP_SCHEMA`]; v11 adds `group_pending_logs` and
 /// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`; v15 keeps only the manifest in the history sync row, see
 /// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 re-encodes group states;
-/// v18 adds `retention_choices` and `group_retention`, see [`retention`]).
+/// v18 adds `retention_choices` and `group_retention`, see [`retention`]; v19 adds
+/// [`SEEN_PENDING_COLUMNS`]).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -119,7 +120,10 @@ CREATE TABLE IF NOT EXISTS image_previews (
 CREATE TABLE IF NOT EXISTS seen_ciphertexts (
     hash        BLOB PRIMARY KEY,
     envelope_id BLOB NOT NULL,
-    seen_at_ms  INTEGER NOT NULL
+    seen_at_ms  INTEGER NOT NULL,
+    pending     BLOB,
+    pending_from BLOB,
+    pending_via_mailbox INTEGER
 );
 CREATE TABLE IF NOT EXISTS device_seen (
     device_id   BLOB PRIMARY KEY,
@@ -147,6 +151,18 @@ CREATE TABLE IF NOT EXISTS deleted_messages (
     PRIMARY KEY (conversation, id)
 );
 ";
+/// A received ciphertext whose processing failed locally (v19): its decrypted envelope, the
+/// sending device and whether it came from the mailbox (then it is receipted once applied).
+/// Applied again on the sender's retry or by the node itself (decrypting twice is impossible).
+/// `pending` is NULL once processed.
+const SEEN_PENDING_COLUMNS: [(&str, &str); 3] = [
+    ("pending", "BLOB"),
+    ("pending_from", "BLOB"),
+    ("pending_via_mailbox", "INTEGER"),
+];
+/// Finds the few pending rows among weeks of seen ciphertexts.
+const SEEN_PENDING_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS seen_pending ON seen_ciphertexts (hash) WHERE pending IS NOT NULL";
 /// Plaintext envelope of an outbox entry, kept until its one re-encryption (v8).
 const OUTBOX_ENVELOPE_COLUMN: &str = "envelope";
 /// Author of a group message (v9). NULL in 1:1 chats, where the direction says who wrote it;
@@ -202,6 +218,23 @@ pub struct StoredIdentity {
     pub profile: Profile,
     /// Encrypted vodozemac account pickle.
     pub olm_account: String,
+}
+
+/// A decrypted envelope whose processing failed locally (see [`SEEN_PENDING_COLUMNS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingEnvelope {
+    pub from: EndpointId,
+    pub plaintext: Vec<u8>,
+    pub via_mailbox: bool,
+}
+
+/// A received ciphertext that was decrypted before ([`Store::seen_ciphertext`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum SeenCiphertext {
+    /// Its envelope was processed: a retry is acked under this id.
+    Processed(EnvelopeId),
+    /// Processing failed locally: apply this decrypted envelope again.
+    Pending(Vec<u8>),
 }
 
 /// One envelope, encrypted once at enqueue time, waiting for an ack from one device.
@@ -305,6 +338,10 @@ impl Store {
             }
             retention::upgrade_chat_retention(&tx)?;
             add_column_if_missing(&tx, "outbox", OUTBOX_ENVELOPE_COLUMN, "BLOB")?;
+            for (column, decl) in SEEN_PENDING_COLUMNS {
+                add_column_if_missing(&tx, "seen_ciphertexts", column, decl)?;
+            }
+            tx.execute_batch(SEEN_PENDING_INDEX)?;
             add_column_if_missing(&tx, "messages", MESSAGE_SENDER_COLUMN, "BLOB")?;
             add_column_if_missing(&tx, "messages", MESSAGE_EDITED_COLUMN, "INTEGER")?;
             add_column_if_missing(&tx, "messages", MESSAGE_EDIT_ENVELOPE_COLUMN, "BLOB")?;
@@ -713,13 +750,15 @@ impl Store {
         Ok(())
     }
 
-    /// Whether anything is still queued for `device`.
-    pub fn has_outbox_for(&self, device: &EndpointId) -> Result<bool> {
-        Ok(self.db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM outbox WHERE device_id = ?1)",
-            params![device.as_bytes().as_slice()],
-            |row| row.get(0),
-        )?)
+    /// The envelopes still queued for `device`.
+    pub fn outbox_ids_for(&self, device: &EndpointId) -> Result<Vec<EnvelopeId>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT envelope_id FROM outbox WHERE device_id = ?1")?;
+        let rows = stmt.query_map(params![device.as_bytes().as_slice()], |row| {
+            blob_array::<16>(row, 0)
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn outbox_item(
@@ -848,28 +887,80 @@ impl Store {
 
     // ── inbound dedupe ──────────────────────────────────────────────────────
 
-    /// Envelope id of an already processed ciphertext (a retry whose ack got lost).
-    pub fn seen_ciphertext(&self, hash: &[u8; 32]) -> Result<Option<EnvelopeId>> {
-        let id: Option<Vec<u8>> = self
+    /// A ciphertext decrypted before: a retry whose ack got lost, or one to process again.
+    pub fn seen_ciphertext(&self, hash: &[u8; 32]) -> Result<Option<SeenCiphertext>> {
+        let row: Option<(Vec<u8>, Option<Vec<u8>>)> = self
             .db
             .query_row(
-                "SELECT envelope_id FROM seen_ciphertexts WHERE hash = ?1",
+                "SELECT envelope_id, pending FROM seen_ciphertexts WHERE hash = ?1",
                 params![hash.as_slice()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        Ok(id.and_then(|id| id.try_into().ok()))
+        Ok(row.and_then(|(id, pending)| match pending {
+            Some(plaintext) => Some(SeenCiphertext::Pending(plaintext)),
+            None => id.try_into().ok().map(SeenCiphertext::Processed),
+        }))
     }
 
+    /// Remembers a just decrypted ciphertext, `pending` until [`Self::ciphertext_processed`].
     pub fn remember_ciphertext(
         &self,
         hash: &[u8; 32],
         envelope_id: &EnvelopeId,
+        pending: &PendingEnvelope,
         now_ms: u64,
     ) -> Result<()> {
         self.db.execute(
-            "INSERT OR IGNORE INTO seen_ciphertexts (hash, envelope_id, seen_at_ms) VALUES (?1, ?2, ?3)",
-            params![hash.as_slice(), envelope_id.as_slice(), now_ms as i64],
+            "INSERT OR IGNORE INTO seen_ciphertexts
+                 (hash, envelope_id, seen_at_ms, pending, pending_from, pending_via_mailbox)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                hash.as_slice(),
+                envelope_id.as_slice(),
+                now_ms as i64,
+                pending.plaintext,
+                pending.from.as_bytes().as_slice(),
+                pending.via_mailbox
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every decrypted envelope still waiting to be processed, by ciphertext hash.
+    pub fn pending_envelopes(&self) -> Result<Vec<([u8; 32], PendingEnvelope)>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT hash, pending, pending_from, COALESCE(pending_via_mailbox, 0)
+             FROM seen_ciphertexts WHERE pending IS NOT NULL AND pending_from IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                blob_array::<32>(row, 0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                blob_array::<32>(row, 2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        })?;
+        let mut pending = Vec::new();
+        for row in rows {
+            let (hash, plaintext, from, via_mailbox) = row?;
+            pending.push((
+                hash,
+                PendingEnvelope {
+                    from: EndpointId::from_bytes(&from)?,
+                    plaintext,
+                    via_mailbox,
+                },
+            ));
+        }
+        Ok(pending)
+    }
+
+    /// The ciphertext's envelope was processed: drop its plaintext, a retry is only acked.
+    pub fn ciphertext_processed(&self, hash: &[u8; 32]) -> Result<()> {
+        self.db.execute(
+            "UPDATE seen_ciphertexts SET pending = NULL WHERE hash = ?1",
+            params![hash.as_slice()],
         )?;
         Ok(())
     }
@@ -1273,13 +1364,16 @@ impl Store {
 
     /// Every 1:1 message (Notes included) as `(conversation, id, sent_at_ms, edited_at_ms)`: the
     /// ids-only input of the own-device consistency check ([`crate::reconcile::window`]).
-    pub fn message_index(&self) -> Result<Vec<IndexedMessage>> {
+    /// With `arrived_through`, only those stored up to that [`Self::arrival_mark`].
+    pub fn message_index(&self, arrived_through: Option<u64>) -> Result<Vec<IndexedMessage>> {
         let sql = format!(
             "SELECT conversation, id, sent_at_ms, COALESCE(edited_at_ms, 0) FROM messages
-             WHERE {DIRECT_ONLY}"
+             WHERE {DIRECT_ONLY} AND {MESSAGE_SEQ_COLUMN} <= ?1"
         );
+        let through =
+            arrived_through.map_or(i64::MAX, |seq| i64::try_from(seq).unwrap_or(i64::MAX));
         let mut stmt = self.db.prepare_cached(&sql)?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([through], |row| {
             Ok(IndexedMessage {
                 conversation: conversation_from_row(row, 0)?,
                 id: blob_array(row, 1)?,
@@ -1288,6 +1382,20 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The arrival counter (`messages.seq` of the newest insert, never reused): every message
+    /// stored later gets a higher number.
+    pub fn arrival_mark(&self) -> Result<u64> {
+        let counter: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'message_seq'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(counter.map_or(0, |counter| counter.max(0) as u64))
     }
 
     /// Stored messages of one 1:1 conversation among `ids`, as history items (with their bodies).
@@ -2070,8 +2178,25 @@ mod tests {
         set_meta(&store.db, META_LAST_OPENED, &[1, 2, 3]).unwrap();
         assert_eq!(store.last_opened().unwrap(), None);
 
-        store.remember_ciphertext(&[1; 32], &id, 5).unwrap();
-        assert_eq!(store.seen_ciphertext(&[1; 32]).unwrap(), Some(id));
+        let pending = PendingEnvelope {
+            from: device,
+            plaintext: b"plain".to_vec(),
+            via_mailbox: true,
+        };
+        store
+            .remember_ciphertext(&[1; 32], &id, &pending, 5)
+            .unwrap();
+        assert_eq!(
+            store.seen_ciphertext(&[1; 32]).unwrap(),
+            Some(SeenCiphertext::Pending(b"plain".to_vec()))
+        );
+        assert_eq!(store.pending_envelopes().unwrap(), vec![([1; 32], pending)]);
+        store.ciphertext_processed(&[1; 32]).unwrap();
+        assert_eq!(store.pending_envelopes().unwrap(), vec![]);
+        assert_eq!(
+            store.seen_ciphertext(&[1; 32]).unwrap(),
+            Some(SeenCiphertext::Processed(id))
+        );
         store.prune_seen_ciphertexts(6).unwrap();
         assert_eq!(store.seen_ciphertext(&[1; 32]).unwrap(), None);
     }
@@ -2215,7 +2340,7 @@ mod tests {
             .enqueue(&device, &id, &sealed(1), b"envelope", None, false, 42)
             .unwrap();
         store.mark_mailboxed(&device, &id).unwrap();
-        assert!(store.has_outbox_for(&device).unwrap());
+        assert!(!store.outbox_ids_for(&device).unwrap().is_empty());
         assert_eq!(
             store.outbox_envelope(&device, &id).unwrap(),
             Some((b"envelope".to_vec(), 42))
@@ -2230,7 +2355,7 @@ mod tests {
         );
         assert_eq!(store.outbox_envelope(&device, &id).unwrap(), None);
         store.dequeue(&device, &id).unwrap();
-        assert!(!store.has_outbox_for(&device).unwrap());
+        assert!(store.outbox_ids_for(&device).unwrap().is_empty());
     }
 
     #[test]
@@ -2312,8 +2437,19 @@ mod tests {
             &text(2, 5),
             Direction::Incoming,
         );
+        let mark = store.arrival_mark().unwrap();
         insert(&store, &bob, &text(3, 50), Direction::Outgoing);
-        let mut index = store.message_index().unwrap();
+        assert_eq!(
+            store.message_index(Some(mark)).unwrap(),
+            vec![IndexedMessage {
+                conversation: notes,
+                id: [1; 16],
+                sent_at_ms: 5,
+                edited_at_ms: 0
+            }],
+            "a message stored after the mark is left out"
+        );
+        let mut index = store.message_index(None).unwrap();
         index.sort_by_key(|entry| entry.id);
         assert_eq!(
             index,
@@ -2562,7 +2698,7 @@ mod tests {
         let store = Store::init(db).unwrap();
         // Entries from before v8 have no plaintext, so they are never re-encrypted.
         assert_eq!(store.outbox_envelope(&device, &[6; 16]).unwrap(), None);
-        assert!(store.has_outbox_for(&device).unwrap());
+        assert!(!store.outbox_ids_for(&device).unwrap().is_empty());
         store.delete_messages(&direct(1), &[[1; 16]], None).unwrap();
         assert_eq!(
             store.deleted_among(&direct(1), &[[1; 16]]).unwrap().len(),

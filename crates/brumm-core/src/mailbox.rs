@@ -29,7 +29,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use data_encoding::BASE64;
 use iroh::EndpointId;
 use nostr::nips::nip44;
@@ -40,10 +40,12 @@ use nostr_sdk::prelude::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::{crypto::Sealed, wire};
+use crate::{clock::now_ms, crypto::Sealed, wire};
 
+mod pace;
 mod parts;
 
+use pace::Pace;
 use parts::{Assembler, LetterPart};
 
 pub const DEFAULT_RELAYS: &[&str] = &[
@@ -71,6 +73,9 @@ const PART_PREFIX: &str = "part:";
 /// Largest payload the mailbox carries (direct letter or group unit); larger only goes direct.
 pub const MAX_MAILBOX_BYTES: usize = PART_BYTES * parts::MAX_PARTS;
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
+/// How long one post (a letter and all its parts) may wait for relays that refuse for their
+/// rate; past this it fails and the node tries again later.
+const POST_DEADLINE: Duration = Duration::from_secs(3 * 60);
 /// Re-fetch a little before the last seen letter to tolerate relay clock skew.
 const SINCE_MARGIN_SECS: u64 = 10 * 60;
 
@@ -156,6 +161,8 @@ pub struct Mailbox {
     relays: Vec<String>,
     group_tags: GroupTags,
     log_tags: GroupTags,
+    /// Shared by every post of this client (see [`pace`]).
+    pace: Mutex<Pace>,
 }
 
 impl Mailbox {
@@ -238,6 +245,7 @@ impl Mailbox {
             relays: relays.to_vec(),
             group_tags,
             log_tags,
+            pace: Mutex::default(),
         }))
     }
 
@@ -310,19 +318,43 @@ impl Mailbox {
         self.send_all(&events, &targets).await
     }
 
-    /// Sends every event (a letter or all its parts); each must reach at least one relay.
+    /// Sends every event (a letter or all its parts); each must reach at least one relay. An
+    /// event refused only for the relays' rate is sent again at a slower [`Pace`], so a letter
+    /// of more parts than a relay's burst still goes through (until [`POST_DEADLINE`]).
     async fn send_all(&self, events: &[Event], targets: &[&str]) -> Result<()> {
+        let deadline_ms = now_ms() + POST_DEADLINE.as_millis() as u64;
         for event in events {
-            let output = self
-                .client
-                .send_event(event)
-                .to(targets.iter().copied())
-                .await?;
-            if output.success.is_empty() {
-                bail!("no relay accepted the letter: {:?}", output.failed);
+            loop {
+                let wait_ms = self.pace().reserve(now_ms());
+                if wait_ms > 0 {
+                    n0_future::time::sleep(Duration::from_millis(wait_ms)).await;
+                }
+                let output = self
+                    .client
+                    .send_event(event)
+                    .to(targets.iter().copied())
+                    .await?;
+                if !output.success.is_empty() {
+                    self.pace().accepted();
+                    break;
+                }
+                if !output.failed.values().any(|reason| is_rate_limited(reason)) {
+                    bail!("no relay accepted the letter: {:?}", output.failed);
+                }
+                self.pace().limited();
+                tracing::debug!(failed = ?output.failed, "relays refused an event for their rate, slowing down");
+                ensure!(
+                    now_ms() < deadline_ms,
+                    "the relays kept refusing the letter for their rate: {:?}",
+                    output.failed
+                );
             }
         }
         Ok(())
+    }
+
+    fn pace(&self) -> std::sync::MutexGuard<'_, Pace> {
+        self.pace.lock().expect("lock poisoned")
     }
 
     /// Posts `sealed` to the recipient's inbox; succeeds if at least one relay accepted it.
@@ -415,6 +447,21 @@ fn seal_event(recipient: PublicKey, plaintext: String) -> Result<Event> {
         .finalize(&ephemeral)?)
 }
 
+/// How far a received letter moves our "fetch letters since" mark. Its post time is the
+/// sender's clock: one running ahead must not move the mark past our own now, or a restart
+/// would skip letters posted in between.
+pub fn letter_mark_secs(posted_at_secs: u64, now_ms: u64) -> u64 {
+    posted_at_secs.min(now_ms / MS_PER_SEC)
+}
+
+const MS_PER_SEC: u64 = 1000;
+
+/// A relay's refusal for its rate (NIP-01 `rate-limited:`), also inside a wrapping error text.
+fn is_rate_limited(reason: &str) -> bool {
+    let prefix = format!("{}:", nostr::message::MachineReadablePrefix::RateLimited);
+    reason.contains(&prefix)
+}
+
 fn group_tag_of(tags: &GroupTags, event: &Event) -> Option<Keys> {
     let tags = tags.lock().expect("lock poisoned");
     event
@@ -458,6 +505,22 @@ fn open_letter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sender_clock_ahead_does_not_move_the_fetch_mark_past_now() {
+        let now_ms = 1_000_000_000;
+        assert_eq!(letter_mark_secs(999_000, now_ms), 999_000);
+        assert_eq!(letter_mark_secs(1_000_000 + 7200, now_ms), 1_000_000);
+    }
+
+    #[test]
+    fn rate_limit_refusals_are_recognised_inside_error_texts() {
+        assert!(is_rate_limited("rate-limited: slow down"));
+        assert!(is_rate_limited(
+            "relay rejected event: rate-limited: slow down"
+        ));
+        assert!(!is_rate_limited("blocked: you are banned"));
+    }
 
     fn sealed(len: usize) -> Sealed {
         Sealed {

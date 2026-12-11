@@ -9,6 +9,11 @@ pub fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
+/// The current time, but strictly after `previous_ms` (two calls in one millisecond differ).
+pub fn now_ms_after(previous_ms: u64) -> u64 {
+    now_ms().max(previous_ms + 1)
+}
+
 /// The clock nostr reads through `universal-time` in wasm. Each wasm binary registers it once
 /// with [`crate::register_browser_clock!`]; the linker drops it from a library that nothing calls.
 #[cfg(target_family = "wasm")]

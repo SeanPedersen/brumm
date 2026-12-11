@@ -13,6 +13,13 @@
 //!
 //! The outbox is sent in queue order with a few envelopes in flight per device, so priorities
 //! set by the enqueue order hold (history sync sends the most recent chat first).
+//!
+//! An envelope the device answers without an ack (`TryLater`, `UnknownSender`) is retried with
+//! exponential backoff and gives up its slot meanwhile, so it never holds up the ones behind it.
+//! After [`STALLED_AFTER_REFUSALS`] it counts as stalled: it no longer holds back the
+//! consistency check either (`reconcile.rs`). It is never dropped: the receiver may recover.
+
+use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, Result};
 use iroh::EndpointId;
@@ -20,6 +27,7 @@ use iroh::EndpointId;
 use super::{Node, Outcome};
 use crate::{
     api::{ConversationId, DeliveryStatus, Event},
+    backoff::Backoff,
     clock::now_ms,
     crypto::Sealed,
     identity::{DeviceEntry, UserKey},
@@ -29,6 +37,19 @@ use crate::{
 /// Envelopes sent to one device at once. Small enough that the first chats of a history sync
 /// arrive first, large enough that a big file does not hold up everything behind it.
 const MAX_IN_FLIGHT_PER_DEVICE: usize = 2;
+/// Refusals in a row after which an envelope is stalled (see the module doc).
+pub(super) const STALLED_AFTER_REFUSALS: u32 = 3;
+/// Longest wait between two attempts at a refused envelope.
+const MAX_REFUSED_BACKOFF: Duration = Duration::from_secs(10 * 60);
+
+/// Backoff for refused envelopes and failed mailbox posts: the first retry after one
+/// `retry_interval`.
+pub(super) fn retry_backoff(retry_interval: Duration) -> Backoff {
+    Backoff {
+        base: retry_interval,
+        max: MAX_REFUSED_BACKOFF.max(retry_interval),
+    }
+}
 
 impl Node {
     /// Queues `payload` for every device of `user` (a contact).
@@ -82,20 +103,15 @@ impl Node {
         Ok(())
     }
 
+    /// Queues `payload` for one device; returns its envelope id.
     pub(super) fn enqueue_to_device(
         &mut self,
         entry: &DeviceEntry,
         payload: Payload,
-    ) -> Result<()> {
-        self.enqueue_sealed(
-            entry,
-            &Envelope {
-                id: rand::random(),
-                payload,
-            },
-            None,
-            false,
-        )
+    ) -> Result<EnvelopeId> {
+        let id = rand::random();
+        self.enqueue_sealed(entry, &Envelope { id, payload }, None, false)?;
+        Ok(id)
     }
 
     /// Acknowledges envelopes that reached us through the mailbox.
@@ -145,10 +161,18 @@ impl Node {
             return Ok(());
         };
         let transport = me.transport.clone();
-        for key in self.store.outbox_keys()? {
+        let keys = self.store.outbox_keys()?;
+        let queued: HashSet<_> = keys.iter().copied().collect();
+        self.refused.retain(|key, _| queued.contains(key));
+        let now = now_ms();
+        for key in keys {
             let (device, envelope_id) = key;
             let busy = self.in_flight.iter().filter(|(d, _)| *d == device).count();
-            if busy >= MAX_IN_FLIGHT_PER_DEVICE || self.in_flight.contains(&key) {
+            let waiting = self
+                .refused
+                .get(&key)
+                .is_some_and(|retry| !retry.is_due(now));
+            if busy >= MAX_IN_FLIGHT_PER_DEVICE || waiting || self.in_flight.contains(&key) {
                 continue;
             }
             let Some(item) = self.store.outbox_item(&device, &envelope_id)? else {
@@ -191,8 +215,16 @@ impl Node {
             }
             Ok(Reply::Rejected(RejectReason::Undecryptable)) => self.reseal(device, envelope_id),
             Ok(other) => {
-                tracing::debug!(%device, ?other, "not accepted yet, will retry");
-                Ok(())
+                let key = (device, envelope_id);
+                let retry = self
+                    .retry_backoff
+                    .after_failure(self.refused.get(&key).copied(), now_ms());
+                tracing::debug!(%device, ?other, failures = retry.failures, "not accepted yet, will retry");
+                self.refused.insert(key, retry);
+                // It answered, so it is online (a round does not depend on this envelope).
+                self.own_device_reachable(device)?;
+                // Its slot is free for the next queued envelope.
+                self.flush_outbox()
             }
             Err(err) => {
                 tracing::debug!(%device, ?err, "device unreachable, falling back to its mailbox");
@@ -221,6 +253,7 @@ impl Node {
         };
         tracing::info!(%device, "envelope undecryptable, encrypting it again on a fresh session");
         self.ensure_fresh_session(&entry, sealed_at_ms)?;
+        self.refused.remove(&(device, envelope_id));
         let Self { store, me, .. } = self;
         let me = me.as_mut().context("no identity")?;
         let sealed = me.crypto.seal(store, &entry, &plaintext)?;
@@ -311,100 +344,20 @@ impl Node {
         }
     }
 
-    /// Posts a queued envelope once to the device's mailbox (no-op without mailbox / if done).
-    pub(super) fn post_to_mailbox(
-        &mut self,
-        device: EndpointId,
-        envelope_id: EnvelopeId,
-    ) -> Result<()> {
-        let Some(me) = self.me.as_ref() else {
-            return Ok(());
-        };
-        let Some(mailbox) = me.mailbox.clone() else {
-            return Ok(());
-        };
-        let Some(item) = self
-            .store
-            .outbox_item(&device, &envelope_id)?
-            .filter(|item| !item.mailboxed)
-        else {
-            return Ok(());
-        };
-        let Some(entry) = self.store.device_entry(&device)? else {
-            return Ok(());
-        };
-        #[cfg(not(target_family = "wasm"))]
-        let alert = entry
-            .label
-            .eq_ignore_ascii_case("ios")
-            .then(|| {
-                self.mailbox_alert(&device, &envelope_id, &entry.mailbox.inbox_key)
-                    .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))
-                    .ok()
-                    .flatten()
-            })
-            .flatten();
-        if !self.mailboxing.insert((device, envelope_id)) {
-            return Ok(());
-        }
-        let from = me.device_id;
-        let outcomes = self.outcomes_tx.clone();
-        n0_future::task::spawn(async move {
-            let result = mailbox.post(&entry.mailbox, from, item.sealed).await;
-            #[cfg(not(target_family = "wasm"))]
-            if result.is_ok()
-                && let Some((gateway, event)) = alert
-                && let Err(error) = gateway.post(event).await
-            {
-                tracing::debug!(%error, "could not request push alert");
-            }
-            let _ = outcomes.send(Outcome::Mailboxed {
-                device,
-                envelope_id,
-                result,
-            });
-        });
-        Ok(())
+    /// Whether `device` keeps refusing this envelope (see [`STALLED_AFTER_REFUSALS`]).
+    pub(super) fn is_stalled(&self, device: EndpointId, envelope_id: EnvelopeId) -> bool {
+        self.refused
+            .get(&(device, envelope_id))
+            .is_some_and(|retry| retry.failures >= STALLED_AFTER_REFUSALS)
     }
 
-    pub(super) fn finish_mailboxing(
-        &mut self,
-        device: EndpointId,
-        envelope_id: EnvelopeId,
-        result: Result<()>,
-    ) -> Result<()> {
-        self.mailboxing.remove(&(device, envelope_id));
-        if let Err(err) = result {
-            tracing::info!(%device, ?err, "mailbox post failed, will retry when next unreachable");
-            return Ok(());
+    /// Retry tick: what failed locally, then the outbox.
+    pub(super) fn retry_tick(&mut self) -> Result<()> {
+        if let Err(err) = self.retry_pending_envelopes() {
+            tracing::warn!(?err, "could not retry pending envelopes");
         }
-        let Some(item) = self.store.outbox_item(&device, &envelope_id)? else {
-            return Ok(());
-        };
-        if item.is_receipt {
-            self.store.dequeue(&device, &envelope_id)?;
-            return Ok(());
-        }
-        self.store.mark_mailboxed(&device, &envelope_id)?;
-        let Some(conversation) = self.store.outbox_chat(&device, &envelope_id)? else {
-            return Ok(());
-        };
-        let Some(message) = self
-            .store
-            .message_of_envelope(&conversation, &envelope_id)?
-        else {
-            return Ok(());
-        };
-        if self.store.message_status(&conversation, &message)? == Some(DeliveryStatus::Pending) {
-            self.store
-                .set_status(&conversation, &message, DeliveryStatus::Sent)?;
-            self.events.emit(Event::MessageStatusChanged {
-                conversation,
-                id: message,
-                status: DeliveryStatus::Sent,
-            });
-        }
-        Ok(())
+        self.pump_posts()?;
+        self.flush_outbox()
     }
 
     /// The device processed the envelope (direct ack or mailbox receipt).
@@ -415,6 +368,7 @@ impl Node {
         status: DeliveryStatus,
     ) -> Result<()> {
         let (device, envelope_id) = (*device, *envelope_id);
+        self.refused.remove(&(device, envelope_id));
         let Some(Some(conversation)) = self.store.dequeue(&device, &envelope_id)? else {
             return Ok(());
         };
@@ -444,6 +398,8 @@ impl Node {
 
     /// Drops sessions and queued envelopes of devices that left a device list.
     pub(super) fn forget_devices(&mut self, removed: &[EndpointId]) -> Result<()> {
+        self.refused
+            .retain(|(device, _), _| !removed.contains(device));
         let Self { store, me, .. } = self;
         for device in removed {
             store.drop_outbox_for(device)?;

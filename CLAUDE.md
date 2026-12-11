@@ -17,7 +17,21 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   plaintext envelope in `outbox.envelope` until then). Own devices run an anti-entropy round (`reconcile.rs` pure
   compare, `node/reconcile.rs` triggers): digest of message ids per chat and week → ids of differing buckets → missing
   messages (`SyncMessages`) and lost deletes (`DeleteSync`) via the outbox. Rounds start at startup, on direct contact
-  and every `reconcile_interval` (5 min) while the device was seen recently, never while its outbox is non-empty.
+  and every `reconcile_interval` (5 min) while the device was seen recently, never while its outbox is non-empty. A round
+  only repairs the answering side; the reverse is the answerer's own round, started by the digest's arrival, so a digest is
+  answered even with envelopes queued for the asker, and a digest that never arrived does not count for the rate limit (#30).
+  Any frame from or reply by an own device counts as contact (also `TryLater`). The asker compares an answer only with the
+  messages stored when its digest was taken (`Store::arrival_mark`, kept per digest for 10 min), so a note written meanwhile
+  is not sent twice. Messages written on one device get strictly increasing `sent_at_ms` (`Node::next_written_ms`): a tie
+  would fall back to each device's arrival order.
+  A payload that fails locally after decryption (`TryLater`) keeps its plaintext, sender and path in `seen_ciphertexts.pending*`
+  (schema v19) until applied: the sender's retry applies it, and the retry tick does too (`retry_pending_envelopes`; a mailbox
+  letter is posted once, never retried), then receipts it. A letter's local failure is logged, not an `Event::Error`. History
+  items are stored one by one: one that fails keeps the chunk pending but not the others out.
+  **Refused envelopes** (`delivery.rs`): a reply without ack backs off per envelope (`backoff.rs`, `retry_interval` doubling
+  to 10 min) and frees its slot, so it never blocks the queue behind it; after `STALLED_AFTER_REFUSALS` (3) it no longer holds
+  back rounds either, except the rounds' own repair envelopes (`ReconcileState.repairs`), so a refused repair is not re-queued
+  every round. Nothing is dropped.
   Deleted ids are kept in `deleted_messages` and never re-inserted (also when a delete overtakes its message).
   The UI inserts a live `MessageAdded` at its `sent_at_ms` position (`state.rs insert_in_order`), not at the end.
 - **Last seen of own devices:** every sign of life from another own device (ack, direct frame, a mailbox letter it posted, at
@@ -32,6 +46,13 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   the recipient answers with `Payload::Receipt` → Delivered ✔✔. A payload over one event (24.5 KiB, events must stay
   < 64 KiB) goes as up to 64 letter parts (`mailbox/parts.rs`: split + bounded reassembly, blake3-checked), so text and
   files up to `MAX_MAILBOX_BYTES` (1.5 MiB) reach offline devices; group letters use the same parts.
+  **Relay rate limits:** relays limit events per connection with a token bucket that restarts on every attempt (refused ones
+  too), so retrying fast never recovers. `mailbox/pace.rs`: one shared pace per client; a `rate-limited:` refusal doubles the gap
+  (125 ms → 60 s) and the same event is sent again, accepted events speed up slowly; a post gives up after `POST_DEADLINE` (3 min).
+  `node/posting.rs`: posts go through a queue, ≤ 4 at once (16 while draining on quit), backoff after a failed post, resumed by
+  the retry tick. The "fetch letters since" mark never moves past our own clock (`mailbox::letter_mark_secs`: a sender's clock
+  ahead would make a restart skip letters); a sender more than the 10 min margin behind is still missed.
+  Tests: `tests/delivery.rs` (refused head of queue, relay-only `TryLater`, 62-part file through the 60/min test relay, backlog).
 - **Editing messages done** (SPEC.md §6.5): `Command::EditMessage` → `Payload::Edit` / `EditSync` / `GroupPayload::Edit`
   (`node/edits.rs`, group part in `node/groups/messages.rs`), last write wins by `edited_at_ms` (schema v13:
   `messages.edited_at_ms`, `edit_envelope`, `pending_edits` for edits that outrun their message). The edit travels under
@@ -268,6 +289,8 @@ crates/brumm-core/        no UI; everything async/network/storage
   src/store/replies.rs    reply quotes: message_replies table, resolve to Live / Deleted / Unavailable
   src/node/edits.rs       edit own text messages: apply locally, reset ticks, send Edit / EditSync; receive_edit
   src/node/drain.rs       shutdown: post the whole outbox to the Nostr relays, capped wait
+  src/node/posting.rs     mailbox posts: queue, ≤ 4 at once, backoff after failures
+  src/backoff.rs          exponential backoff (pure): refused envelopes, failed posts
   src/retention.rs        disappearing messages (pure): Retention, presets, labels, Retentions (stored + defaults)
   src/node/retention.rs   our wishes + default, contacts' wishes, outcome lines, refuse expired copies, per-chat pruning
   src/store/retention.rs  retention_choices / group_retention / default, prune per chat, history within retention, v17+v18 upgrades
@@ -289,6 +312,7 @@ crates/brumm-core/        no UI; everything async/network/storage
   src/link.rs             LinkTicket (brumm://link/) + LinkBundle
   src/mailbox.rs          Nostr mailbox: inbox keys, letters (kind 1059 + NIP-44), post/subscribe
   src/mailbox/parts.rs    letter parts for payloads over one event: split, bounded reassembly (pure)
+  src/mailbox/pace.rs     shared pace of events to the relays, slows down on `rate-limited:` (pure)
   src/invite.rs           Invite ticket <-> brumm://invite/<base32(postcard)>
   src/wire.rs             ALPN brumm/3, Frame / Envelope / Payload / Reply, URI + history chunking
   src/transport.rs        iroh Endpoint + Router (presets::N0), conn cache, InboundHandler
@@ -305,6 +329,7 @@ crates/brumm-core/        no UI; everything async/network/storage
   tests/edits.rs          e2e: edit reaches contact + ticks restart, offline contact via mailbox, own devices + Notes, replies (live / edited / deleted quote)
   tests/consistency.rs    e2e: lost envelopes/deletes/sessions repaired, mailbox notes once + in order
                           (simulates losses by editing a stopped node's DB, `Stopped::sql`)
+  tests/delivery.rs       e2e: refused envelopes, letters stored later, rate-limited relay, backlog through the relay
   tests/network.rs        ignored (needs internet): relay-only, DNS rediscovery, offline retry, public Nostr relays
 crates/brumm-host/        native-only glue for the app and headless hosts
   src/lock.rs             ProfileLock: one core per profile dir (file lock, waits out a draining predecessor)

@@ -116,6 +116,22 @@ impl TestNode {
         group_timing: GroupTiming,
         audio: FakeAudio,
     ) -> Self {
+        Self::launch_full(
+            data_dir,
+            relays,
+            group_timing,
+            audio,
+            TEST_RECONCILE_INTERVAL,
+        )
+    }
+
+    fn launch_full(
+        data_dir: PathBuf,
+        relays: Vec<String>,
+        group_timing: GroupTiming,
+        audio: FakeAudio,
+        reconcile_interval: Duration,
+    ) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_test_writer()
@@ -125,7 +141,7 @@ impl TestNode {
         let config = NodeConfig {
             retry_interval: TEST_RETRY_INTERVAL,
             mailbox_relays: relays.clone(),
-            reconcile_interval: TEST_RECONCILE_INTERVAL,
+            reconcile_interval,
             group_timing,
             call_audio: Some(Arc::new(audio.clone())),
             call_timing: TEST_CALL_TIMING,
@@ -553,9 +569,34 @@ impl Stopped {
         TestNode::launch_with_audio(self.data_dir, self.relays, self.group_timing, self.audio)
     }
 
+    /// Starts with own-device rounds this rarely, so only rounds triggered by contact count.
+    /// A later restart of the node goes back to [`TEST_RECONCILE_INTERVAL`].
+    pub fn start_reconciling_every(self, reconcile_interval: Duration) -> TestNode {
+        TestNode::launch_full(
+            self.data_dir,
+            self.relays,
+            self.group_timing,
+            self.audio,
+            reconcile_interval,
+        )
+    }
+
     /// The stopped node's database, for edits beyond one statement.
     pub fn db(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.data_dir.join(DATABASE_FILE)).expect("open db")
+    }
+
+    /// Makes the node fail to store a message whose body contains `text` (a local error: it
+    /// answers `TryLater`), until `until_ms` if given, else for good.
+    pub fn refuse_to_store(&self, text: &str, until_ms: Option<u64>) {
+        let until = until_ms.map_or(String::new(), |ms| {
+            format!("AND (julianday('now') - 2440587.5) * 86400000.0 < {ms}")
+        });
+        self.sql(&format!(
+            "CREATE TRIGGER refuse_to_store BEFORE INSERT ON messages
+             WHEN instr(NEW.body, CAST('{text}' AS BLOB)) > 0 {until}
+             BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END"
+        ));
     }
 
     /// Edits the stopped node's database, e.g. to drop envelopes as if they were lost.
@@ -572,6 +613,14 @@ impl TestNode {
         db.query_row(query, [], |row| row.get(0))
             .expect("query runs")
     }
+}
+
+/// Wall-clock Unix milliseconds, as the nodes see them.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_millis() as u64
 }
 
 pub fn texts(messages: &[MessageView]) -> Vec<String> {

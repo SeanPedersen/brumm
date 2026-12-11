@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::Result;
 
 use super::{Node, Outcome, linking::other_devices, next_seq, shutdown_network};
-use crate::api::Event;
+use crate::{api::Event, clock::now_ms};
 
 /// Longest wait for the removal announcement before the data is erased anyway.
 const LOGOUT_GRACE: Duration = Duration::from_secs(20);
@@ -46,7 +46,7 @@ impl Node {
     pub(super) fn logout_ready(&self) -> bool {
         self.logging_out
             && (self.logout_deadline_passed
-                || (self.in_flight.is_empty() && self.mailboxing.is_empty()))
+                || (self.in_flight.is_empty() && !self.posting.is_busy(now_ms())))
     }
 
     /// Stops the network, erases the database and returns a fresh node (no identity).
@@ -59,6 +59,7 @@ impl Node {
             link_target,
             reconcile_interval,
             group_timing,
+            retry_backoff,
             call_audio,
             call_timing,
             ..
@@ -68,6 +69,7 @@ impl Node {
         tracing::info!("logged out; local data erased");
         let mut fresh = Node::with_store(store, events.clone(), mailbox_relays, reconcile_interval);
         fresh.group_timing = group_timing;
+        fresh.retry_backoff = retry_backoff;
         fresh.call_audio = call_audio;
         fresh.call_timing = call_timing;
         events.emit(Event::LoggedOut);

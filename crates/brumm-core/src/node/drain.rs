@@ -9,7 +9,7 @@ use anyhow::Result;
 use n0_future::time;
 
 use super::Node;
-use crate::wire::EnvelopeId;
+use crate::{clock::now_ms, wire::EnvelopeId};
 use iroh::EndpointId;
 
 /// Upper bound for the drain: a relay that never answers must not keep the process alive.
@@ -23,6 +23,7 @@ impl Node {
         }
         let mut deadline = pin!(time::sleep(SHUTDOWN_DRAIN_MAX));
         let mut attempted = HashSet::new();
+        self.posting.draining = true;
         if self.me.as_ref().is_some_and(|me| me.mailbox.is_some())
             && let Err(err) = self.drain_groups()
         {
@@ -78,6 +79,6 @@ impl Node {
             attempted.insert(key);
             self.post_to_mailbox(device, envelope_id)?;
         }
-        Ok(waiting_for_mailbox || !self.mailboxing.is_empty() || self.group_posting > 0)
+        Ok(waiting_for_mailbox || self.posting.is_busy(now_ms()) || self.group_posting > 0)
     }
 }

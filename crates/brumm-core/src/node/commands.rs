@@ -378,7 +378,7 @@ impl Node {
         }
         let message = ChatMessage {
             id,
-            sent_at_ms: now_ms(),
+            sent_at_ms: self.next_written_ms(),
             body,
         };
         if !message.body.is_valid() {
