@@ -1522,6 +1522,11 @@ pub fn update_viewport_info(
 }
 
 fn open_url_in_browser(_url: &str) {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+    if open_with_xdg_open(_url) {
+        return;
+    }
+
     #[cfg(feature = "webbrowser")]
     if let Err(err) = webbrowser::open(_url) {
         log::warn!("Failed to open url: {err}");
@@ -1530,6 +1535,39 @@ fn open_url_in_browser(_url: &str) {
     #[cfg(not(feature = "webbrowser"))]
     {
         log::warn!("Cannot open url - feature \"links\" not enabled.");
+    }
+}
+
+/// brumm patch: hand the URL to `xdg-open`, which follows the desktop's URL handlers
+/// (`mimeapps.list`). On Linux the `webbrowser` crate never calls it: it reads
+/// `xdg-settings` and runs the `.desktop` file's `Exec=` itself, which fails on
+/// Hyprland setups such as Omarchy. Returns false when `xdg-open` cannot be started.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+fn open_with_xdg_open(url: &str) -> bool {
+    use std::process::{Command, Stdio};
+
+    let spawned = Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            // Reap it off the UI thread: some handlers keep xdg-open waiting.
+            std::thread::spawn(move || {
+                if let Ok(status) = child.wait()
+                    && !status.success()
+                {
+                    log::warn!("xdg-open exited with {status}");
+                }
+            });
+            true
+        }
+        Err(err) => {
+            log::debug!("xdg-open unavailable ({err}), falling back to webbrowser");
+            false
+        }
     }
 }
 

@@ -48,7 +48,8 @@ egui = "0.37.0"
 qrcode = { version = "0.14.1", default-features = false }
 jiff = "1.0.1"
 
-# Lets the app see Ctrl+V when the clipboard holds a copied file (see vendor/egui-winit/src/lib.rs, "brumm patch").
+# Lets the app see Ctrl+V when the clipboard holds a copied file, and opens links via xdg-open on Linux
+# (see vendor/egui-winit/src/lib.rs, "brumm patch").
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 # Text agent mirrors the composer text for the phone keyboard (vendor/eframe, "brumm patch").

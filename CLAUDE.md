@@ -249,7 +249,8 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   (alt text links to the URL). A message that parses to one unstyled paragraph equal to its source keeps the plain path; the parse
   is cached per frame (`egui::cache::FrameCache`). Markdown is laid out in full up to `MAX_TEXT_BYTES` (56 KiB, raised from 16; receivers never check it, a group unit stays < 64 KiB, the mailbox sends it in parts); only plain notes over `WINDOWED_TEXT_BYTES` (8 KiB) are windowed. The composer keeps an over-limit draft and says why instead of sending it. Chat-list
   previews, search snippets and notifications still show the raw text.
-- **Links:** `http`, `https`, `www.` and `mailto` in a message open with the system handler on click.
+- **Links:** `http`, `https`, `www.` and `mailto` in a message open with the system handler on click (Linux/BSD: `xdg-open`, patched into
+  `vendor/egui-winit`; the `webbrowser` crate runs the default browser's `Exec=` itself and fails on Hyprland/Omarchy).
   A long note only scans the lines on screen. A single precise click does not select the message.
 - **In-chat search:** the magnifying glass at the right of the chat header (also Ctrl+F) switches the
   sidebar to that room. The sidebar field searches message text and file names; the list shows the
