@@ -504,6 +504,7 @@ impl Node {
         for (user, image) in self.store.avatars().unwrap_or_default() {
             self.emit_avatar(&user, &image);
         }
+        self.emit_pinned();
         self.emit_devices();
         let syncing = self.refresh_history_sync();
         self.report(syncing);
@@ -572,6 +573,13 @@ impl Node {
         let me = self.me()?;
         anyhow::ensure!(!me.revoked, "this device was removed from your account");
         Ok(me)
+    }
+
+    /// One keyed-table read; sorted so the event is deterministic.
+    fn emit_pinned(&self) {
+        let mut pinned: Vec<_> = self.store.pinned_set().unwrap_or_default().into_iter().collect();
+        pinned.sort();
+        self.events.emit(Event::PinnedChats(pinned));
     }
 
     fn emit_devices(&self) {

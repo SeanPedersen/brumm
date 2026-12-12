@@ -5,6 +5,7 @@
 
 mod edits;
 mod groups;
+mod pinned;
 mod presence;
 mod replies;
 mod retention;
@@ -32,7 +33,7 @@ use crate::{
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
@@ -40,7 +41,7 @@ const SCHEMA_VERSION: i64 = 19;
 /// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`; v15 keeps only the manifest in the history sync row, see
 /// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 re-encodes group states;
 /// v18 adds `retention_choices` and `group_retention`, see [`retention`]; v19 adds
-/// [`SEEN_PENDING_COLUMNS`]).
+/// [`SEEN_PENDING_COLUMNS`]; v20 adds `pinned`, see [`pinned`]).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -333,6 +334,7 @@ impl Store {
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(groups::GROUP_SCHEMA)?;
             tx.execute_batch(retention::RETENTION_SCHEMA)?;
+            tx.execute_batch(pinned::PINNED_SCHEMA)?;
             if version < retention::GROUP_RETENTION_SCHEMA_VERSION {
                 retention::upgrade_group_states(&tx)?;
             }

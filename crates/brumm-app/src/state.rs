@@ -126,6 +126,8 @@ pub struct AppState {
     pub retentions: HashMap<ConversationId, RetentionView>,
     /// Our default for 1:1 chats without a choice of their own.
     pub default_retention: Retention,
+    /// Chats pinned to the top of the list (local to this device).
+    pub pinned: HashSet<ConversationId>,
 }
 
 /// One photo whose bytes arrived and still need a bubble-sized preview.
@@ -572,6 +574,7 @@ impl AppState {
                 self.retentions.insert(conversation, retention);
             }
             Event::DefaultRetention(retention) => self.default_retention = retention,
+            Event::PinnedChats(chats) => self.pinned = chats.into_iter().collect(),
             Event::GroupInvitations(invitations) => self.invitations = invitations,
             Event::CallChanged(call) => self.call = Some(call),
             Event::Members {

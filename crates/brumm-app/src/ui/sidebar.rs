@@ -9,6 +9,7 @@ use egui::{Align2, FontId, Rect, Sense, Vec2};
 
 use crate::{
     state::{AppState, ChatTitle},
+    touch,
     ui::{ViewState, avatar, chat_search, icons, theme, time_fmt},
 };
 
@@ -454,7 +455,7 @@ fn chat_list(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for chat in chats {
-                if chat_row(ui, state, &chat) {
+                if chat_row(ui, state, &chat, commands) {
                     clicked = Some(chat.conversation);
                 }
             }
@@ -538,14 +539,19 @@ fn invitation_rows(ui: &mut egui::Ui, state: &AppState, commands: &mut Vec<Comma
     }
 }
 
-/// Filtered by the search text and ordered by most recent activity first.
+/// Filtered by the search text; pinned chats first, then by most recent activity first.
 fn visible_chats<'a>(state: &'a AppState, search: &str) -> Vec<ChatTitle<'a>> {
     let needle = search.trim().to_lowercase();
     let mut chats: Vec<ChatTitle> = state
         .chat_titles()
         .filter(|chat| needle.is_empty() || chat.name.to_lowercase().contains(&needle))
         .collect();
-    chats.sort_by_key(|chat| std::cmp::Reverse(last_activity_ms(state, chat)));
+    chats.sort_by_key(|chat| {
+        (
+            !state.pinned.contains(&chat.conversation),
+            std::cmp::Reverse(last_activity_ms(state, chat)),
+        )
+    });
     chats
 }
 
@@ -556,8 +562,14 @@ fn last_activity_ms(state: &AppState, chat: &ChatTitle) -> u64 {
         .map_or(chat.since_ms, |message| message.sent_at_ms)
 }
 
-/// Paints one chat-list row; returns whether it was clicked.
-fn chat_row(ui: &mut egui::Ui, state: &AppState, chat: &ChatTitle) -> bool {
+/// Paints one chat-list row; returns whether it was clicked. A right click or touch long-press
+/// (egui turns it into a secondary click) opens the pin menu.
+fn chat_row(
+    ui: &mut egui::Ui,
+    state: &AppState,
+    chat: &ChatTitle,
+    commands: &mut Vec<Command>,
+) -> bool {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), theme::CONTACT_ROW_HEIGHT),
         Sense::click(),
@@ -639,7 +651,20 @@ fn chat_row(ui: &mut egui::Ui, state: &AppState, chat: &ChatTitle) -> bool {
         secondary,
     );
 
-    response.clicked()
+    let pinned = state.pinned.contains(&chat.conversation);
+    response.context_menu(|ui| {
+        if touch::is_touch_device(ui.ctx()) {
+            super::bubble::enlarge_for_touch(ui);
+        }
+        if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+            commands.push(Command::SetPinned {
+                conversation: chat.conversation,
+                pinned: !pinned,
+            });
+            ui.close();
+        }
+    });
+    response.clicked() && !response.long_touched()
 }
 
 /// Notes show an initial, not our own profile photo.
@@ -743,7 +768,7 @@ fn paint_badge(ui: &egui::Ui, right: f32, center_y: f32, unread: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use brumm_core::api::ContactView;
+    use brumm_core::api::{ContactView, Event};
 
     use super::*;
 
@@ -932,5 +957,33 @@ mod tests {
         assert_eq!(view.search, "cara");
         assert_eq!(view.chat.search.stored_hits(), 1);
         assert_eq!(state.selected, Some(contact));
+    }
+
+    #[test]
+    fn pinned_chats_come_first_then_recency() {
+        use brumm_core::api::Trust;
+
+        let mut state = AppState::default();
+        for (byte, name, added_at_ms) in [(1, "Old", 10), (2, "Mid", 20), (3, "New", 30)] {
+            state.contacts.push(ContactView {
+                user_key: [byte; 32],
+                display_name: name.into(),
+                fingerprint: "ab".into(),
+                trust: Trust::Verified,
+                added_at_ms,
+            });
+        }
+        let names = |state: &AppState| -> Vec<String> {
+            visible_chats(state, "")
+                .iter()
+                .map(|chat| chat.name.to_owned())
+                .collect()
+        };
+        assert_eq!(names(&state), ["New", "Mid", "Old"]);
+        state.pinned.insert(ConversationId::Direct([1; 32]));
+        state.pinned.insert(ConversationId::Direct([2; 32]));
+        assert_eq!(names(&state), ["Mid", "Old", "New"]);
+        state.apply(Event::PinnedChats(vec![]), &egui::Context::default());
+        assert_eq!(names(&state), ["New", "Mid", "Old"]);
     }
 }

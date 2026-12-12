@@ -481,7 +481,7 @@ fn context_menu(
 }
 
 /// Finger-sized menu rows: larger text, taller buttons and more room between them.
-fn enlarge_for_touch(ui: &mut egui::Ui) {
+pub(super) fn enlarge_for_touch(ui: &mut egui::Ui) {
     let style = ui.style_mut();
     style.spacing.button_padding = egui::vec2(MENU_BUTTON_PADDING_X, MENU_BUTTON_PADDING_Y);
     style.spacing.item_spacing.y = MENU_ITEM_SPACING_Y;

@@ -245,6 +245,12 @@ pub enum Command {
     RegisterPush {
         token: Option<String>,
     },
+    /// Pins a chat to the top of the chat list or unpins it. Local to this device. Answered with
+    /// [`Event::PinnedChats`].
+    SetPinned {
+        conversation: ConversationId,
+        pinned: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -400,6 +406,9 @@ pub enum Event {
     },
     /// The call ringing or running changed. After a [`CallPhase::Ended`] there is no call.
     CallChanged(CallView),
+    /// The chats pinned on this device (replaces the previous set). Sent right after
+    /// [`Event::Ready`] and after every [`Command::SetPinned`].
+    PinnedChats(Vec<ConversationId>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -117,6 +117,14 @@ impl Node {
                 Ok(())
             }
             Command::RememberOpenChat { conversation } => self.store.set_last_opened(&conversation),
+            Command::SetPinned {
+                conversation,
+                pinned,
+            } => {
+                self.store.set_pinned(&conversation, pinned)?;
+                self.emit_pinned();
+                Ok(())
+            }
             Command::StartCall { contact } => self.start_call(contact),
             Command::AcceptCall { call } => self.accept_call(call),
             Command::DeclineCall { call } => self.decline_call(call),
