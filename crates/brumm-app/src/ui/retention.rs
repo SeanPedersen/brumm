@@ -1,9 +1,18 @@
 //! Disappearing messages (SPEC.md §6.8) in the UI: the chat header's timer button with our wish
 //! for the chat, the default for 1:1 chats in the ☰ menu, and the text of a 1:1 retention line.
 //! In a 1:1 chat the shorter of both sides' wishes applies; in groups the owner and admins decide.
+//! A pick that deletes messages is confirmed first (`confirm.rs`).
 
-use brumm_core::api::{Command, ConversationId, Direction, GroupStatus, Retention, RetentionView};
+mod confirm;
+
+use brumm_core::{
+    api::{Command, ConversationId, Direction, GroupStatus, Retention, RetentionView},
+    retention::DirectChoices,
+};
 use egui::{Popup, PopupCloseBehavior, RichText, Sense, Vec2};
+
+pub use confirm::Confirm;
+use confirm::{Change, Scope};
 
 use super::{icons, theme};
 use crate::state::AppState;
@@ -22,6 +31,7 @@ pub fn header_button(
     ui: &mut egui::Ui,
     state: &AppState,
     conversation: ConversationId,
+    confirm: &mut Confirm,
     commands: &mut Vec<Command>,
 ) {
     let Some(view) = state.retentions.get(&conversation).copied() else {
@@ -54,16 +64,27 @@ pub fn header_button(
                 ChatKind::Group { editable } => group_choices(ui, &view, editable),
             };
             if let Some(retention) = pick {
-                commands.push(Command::SetRetention {
-                    conversation,
-                    retention,
-                });
+                let change = Change {
+                    command: Command::SetRetention {
+                        conversation,
+                        retention,
+                    },
+                    before: view.effective,
+                    after: kind.effective_after(retention, &view, state.default_retention),
+                    scope: kind.scope(state, &conversation),
+                };
+                confirm.request(change, commands);
             }
         });
 }
 
 /// The ☰ menu entry: our default for 1:1 chats without a choice of their own.
-pub fn default_submenu(ui: &mut egui::Ui, state: &AppState, commands: &mut Vec<Command>) {
+pub fn default_submenu(
+    ui: &mut egui::Ui,
+    state: &AppState,
+    confirm: &mut Confirm,
+    commands: &mut Vec<Command>,
+) {
     let current = state.default_retention;
     ui.menu_button("Delete messages after…", |ui| {
         ui.label(
@@ -80,7 +101,13 @@ pub fn default_submenu(ui: &mut egui::Ui, state: &AppState, commands: &mut Vec<C
                 .clicked()
             {
                 if choice != current {
-                    commands.push(Command::SetDefaultRetention { retention: choice });
+                    let change = Change {
+                        command: Command::SetDefaultRetention { retention: choice },
+                        before: current,
+                        after: choice,
+                        scope: Scope::Default,
+                    };
+                    confirm.request(change, commands);
                 }
                 ui.close();
             }
@@ -88,6 +115,7 @@ pub fn default_submenu(ui: &mut egui::Ui, state: &AppState, commands: &mut Vec<C
     });
 }
 
+#[derive(Clone, Copy)]
 enum ChatKind {
     Direct,
     Notes,
@@ -105,6 +133,39 @@ impl ChatKind {
             Self::Notes
         } else {
             Self::Direct
+        }
+    }
+
+    /// How long the chat keeps messages once `pick` is our wish.
+    fn effective_after(
+        self,
+        pick: Option<Retention>,
+        view: &RetentionView,
+        default: Retention,
+    ) -> Retention {
+        match self {
+            Self::Direct => {
+                let choices = DirectChoices {
+                    mine: pick,
+                    theirs: view.theirs,
+                };
+                choices.decide(default).effective
+            }
+            Self::Notes => pick.unwrap_or(Retention::Forever),
+            Self::Group { .. } => pick.unwrap_or(view.effective),
+        }
+    }
+
+    fn scope(self, state: &AppState, conversation: &ConversationId) -> Scope {
+        match self {
+            Self::Direct => {
+                let name = state
+                    .chat_contact(conversation)
+                    .map_or_else(String::new, |contact| contact.display_name.clone());
+                Scope::Contact(name)
+            }
+            Self::Notes => Scope::Notes,
+            Self::Group { .. } => Scope::Group,
         }
     }
 }
@@ -214,5 +275,20 @@ mod tests {
             summary(&view),
             "Messages disappear after 1 week (their choice)"
         );
+    }
+
+    #[test]
+    fn a_pick_counts_both_sides() {
+        let (day, week) = (Retention::PRESETS[0], Retention::PRESETS[1]);
+        let view = RetentionView {
+            effective: week,
+            mine: None,
+            theirs: Some(week),
+            by_them: false,
+        };
+        let after = |kind: ChatKind, pick| kind.effective_after(pick, &view, Retention::DEFAULT);
+        assert_eq!(after(ChatKind::Direct, Some(Retention::Forever)), week);
+        assert_eq!(after(ChatKind::Direct, Some(day)), day);
+        assert_eq!(after(ChatKind::Notes, None), Retention::Forever);
     }
 }

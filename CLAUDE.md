@@ -77,7 +77,8 @@ milestone plan is in **SPEC.md**, so read it before changing protocol, storage o
   refused from contacts). `node/retention.rs`: per-chat pruning (startup, every 10 min, when an outcome got shorter →
   `ConversationsChanged`), `expired()` refuses late copies. Reconcile compares `reconcile::window` per chat.
   API: `SetRetention { retention: Option }`, `SetDefaultRetention`, `RetentionChanged(RetentionView { effective, mine,
-  theirs, by_them })`, `DefaultRetention`; UI `ui/retention.rs` (header clock menu, ☰ submenu, line text).
+  theirs, by_them })`, `DefaultRetention`; UI `ui/retention.rs` (header clock menu, ☰ submenu, line text). A pick that shortens the effective
+  time is held for a warning dialog first (`ui/retention/confirm.rs`).
 - **Rich messages done:** inline files (`Body::File`, ≤ 10 MiB, one sealed envelope; > `MAX_MAILBOX_BYTES`
   is only delivered while both are online), "delete for everyone" (`Payload::Delete` / own-device `DeleteSync`),
   profile photos (`Payload::Avatar`, ≤ 24 KiB, stored in the `avatars` table, schema v5 upgrades v4 in place),
@@ -377,6 +378,7 @@ crates/brumm-app/         eframe binary `brumm` (desktop + browser); index.html 
                           (jiff 1.0 local time)
                           editing.rs (composer edit mode: Editing state + banner),
                           retention.rs (header clock menu, ☰ default submenu, retention line text),
+                          retention/confirm.rs (warning before a shorter time deletes messages),
                           bubble.rs (text/image/file-card bubble + clickable links + selection chrome + context menu),
                           markdown/ (parse: pure markdown → Doc, layout: Doc → galleys + decorations, fonts: bold face),
                           composer.rs (growing one-line pill, emoji, attach), emoji.rs (picker, insert at

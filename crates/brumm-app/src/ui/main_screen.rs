@@ -52,6 +52,7 @@ pub fn show(
     );
     seed_phrase::show(ui, state);
     logout::show(ui, state, &mut view.logout, commands);
+    view.chat.retention.show(ui.ctx(), commands);
 }
 
 fn chat_pane(

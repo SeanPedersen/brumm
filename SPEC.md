@@ -320,6 +320,7 @@ A message older than `now − retention` (by `sent_at_ms`) is deleted.
   `Some`), `Command::SetDefaultRetention`; `Event::RetentionChanged { conversation, retention: RetentionView { effective,
   mine, theirs, by_them } }`, `Event::DefaultRetention`, and `Event::Conversation` / `Event::Ready` carry them. UI: a
   clock button in the chat header (summary, "Default (…)" and the presets, the contact's wish), ☰ "Delete messages after…".
+  A pick that shortens the effective time (or the default) first warns that older messages are deleted.
 - Deletion is local on each device: a modified client can keep messages, as with any disappearing-messages feature.
 
 ---

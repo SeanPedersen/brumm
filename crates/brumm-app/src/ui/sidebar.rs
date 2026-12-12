@@ -410,7 +410,7 @@ fn menu_button(
                 view.sound_requested = true;
                 ui.close();
             }
-            crate::ui::retention::default_submenu(ui, state, commands);
+            crate::ui::retention::default_submenu(ui, state, &mut view.chat.retention, commands);
             let devices = format!("Devices ({})", state.devices.len());
             if ui.button(devices).clicked() {
                 view.devices.open = true;

@@ -112,6 +112,8 @@ pub struct ChatView {
     edit_request: Option<(MessageId, String)>,
     /// Messages awaiting delete confirmation, and whether to also delete them for the contact.
     delete_dialog: Option<DeleteDialog>,
+    /// A shorter disappearing-messages time waiting for confirmation (chat header or ☰ default).
+    pub retention: retention::Confirm,
     requested_attachments: HashSet<(ConversationId, MessageId)>,
     /// Chat whose composer still has to receive focus after it was opened.
     pending_focus: Option<ConversationId>,
@@ -208,6 +210,11 @@ impl ChatView {
         !self.selection.is_empty()
     }
 
+    /// A confirmation over the chat owns Esc and Ctrl+F.
+    fn has_dialog(&self) -> bool {
+        self.delete_dialog.is_some() || self.retention.is_open()
+    }
+
     fn toggle(&mut self, id: MessageId) {
         match self.selection.iter().position(|selected| *selected == id) {
             Some(position) => {
@@ -256,14 +263,14 @@ pub fn show(
     if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         if chat.is_selecting() {
             chat.clear_selection();
-        } else if chat.delete_dialog.is_none() && chat.search.is_active() {
+        } else if !chat.has_dialog() && chat.search.is_active() {
             chat.search.close();
         }
     }
     let find_key = ui.input(|input| {
         input.modifiers.command && !input.modifiers.shift && input.key_pressed(egui::Key::F)
     });
-    if find_key && !chat.is_selecting() && chat.delete_dialog.is_none() {
+    if find_key && !chat.is_selecting() && !chat.has_dialog() {
         chat.search.open_or_focus(conversation);
     }
 
@@ -579,7 +586,7 @@ fn header(
                     if search_button(ui, chat.search.is_active()) {
                         chat.search.toggle(chat_id);
                     }
-                    retention::header_button(ui, state, chat_id, commands);
+                    retention::header_button(ui, state, chat_id, &mut chat.retention, commands);
                     let callable = contact.filter(|_| !is_notes && call::SUPPORTED);
                     if let Some(contact) = callable.filter(|_| call::idle(state))
                         && call::header_button(ui)
