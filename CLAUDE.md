@@ -466,6 +466,7 @@ cargo run -- --profile bob                   # 2nd instance to chat locally
 scripts/install-desktop.sh [binary]          # user-level desktop entry + hicolor icon + copy to ~/.local/bin/brumm
 scripts/mac-build.sh [release|dist]          # macOS: build + Brumm.app bundle (Info.plist, .icns, ad-hoc sign) → /Applications
 deploy/deploy.sh                             # web client: trunk --release, rsync, docker compose on the host
+deploy/tablet.sh [user@host]                # aarch64 Linux: cross-build (dist, in a container), install over SSH
 ```
 **Web deploy** (`deploy/`): a static Caddy container (`docker-compose.yml`, `Caddyfile`) joins an
 existing Docker network behind a TLS-terminating proxy/tunnel; no host port. Host, directory,
