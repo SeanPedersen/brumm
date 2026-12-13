@@ -3,7 +3,7 @@
 
 use brumm_core::api::{Command, ConversationId, Direction, MessageView};
 
-use crate::state::AppState;
+use crate::{state::AppState, ui::bubble::CardText};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardStatus {
@@ -48,6 +48,16 @@ pub fn status(state: &AppState, message: &MessageView) -> Option<CardStatus> {
         return Some(CardStatus::Requested);
     }
     Some(CardStatus::Addable)
+}
+
+/// The card bubble of a shared contact: its name over its status.
+pub fn card(state: &AppState, message: &MessageView) -> Option<CardText> {
+    let status = status(state, message)?;
+    let contact = message.contact.as_ref()?;
+    Some(CardText {
+        title: contact.display_name.clone(),
+        line: status.label().to_owned(),
+    })
 }
 
 /// What a tap on the card sends, if anything.

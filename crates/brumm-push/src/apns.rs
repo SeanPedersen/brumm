@@ -3,7 +3,7 @@
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use anyhow::{Context, Result};
-use brumm_core::clock::now_ms;
+use brumm_core::{clock::now_ms, push::AlertKind};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
 use ring::{
     rand::SystemRandom,
@@ -13,6 +13,8 @@ use serde_json::json;
 
 const TOKEN_AGE_SECONDS: u64 = 45 * 60;
 const ALERT_EXPIRY_SECONDS: u64 = 60 * 60;
+/// About a ring's length (`CallTiming::ring` in the core).
+const CALL_ALERT_EXPIRY_SECONDS: u64 = 60;
 
 pub struct Apns {
     client: reqwest::Client,
@@ -89,17 +91,26 @@ impl Apns {
         Ok(value)
     }
 
-    pub async fn alert(&self, device_token: &str) -> Result<Response> {
+    pub async fn alert(&self, device_token: &str, kind: AlertKind) -> Result<Response> {
         let now = now_ms() / 1_000;
-        let response = self.client.post(format!("{}/3/device/{device_token}", self.endpoint))
+        let expiry = match kind {
+            // A call nobody can answer any more is noise.
+            AlertKind::Call => CALL_ALERT_EXPIRY_SECONDS,
+            AlertKind::Message | AlertKind::Contact => ALERT_EXPIRY_SECONDS,
+        };
+        let response = self
+            .client
+            .post(format!("{}/3/device/{device_token}", self.endpoint))
             .bearer_auth(self.authorization(now)?)
             .header("apns-topic", &self.topic)
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-expiration", (now + ALERT_EXPIRY_SECONDS).to_string())
+            .header("apns-expiration", (now + expiry).to_string())
             .header("content-type", "application/json")
-            .body(r#"{"aps":{"alert":{"title":"Brumm","body":"New Brumm message"},"sound":"default"}}"#)
-            .send().await.context("APNs request failed")?;
+            .body(payload(kind))
+            .send()
+            .await
+            .context("APNs request failed")?;
         Ok(match response.status().as_u16() {
             200 => Response::Accepted,
             410 => Response::Inactive,
@@ -108,5 +119,37 @@ impl Apns {
                 Response::Rejected
             }
         })
+    }
+}
+
+/// The generic text of an alert: what kind of thing waits, never who or what it says.
+fn payload(kind: AlertKind) -> &'static str {
+    match kind {
+        AlertKind::Message => {
+            r#"{"aps":{"alert":{"title":"Brumm","body":"New Brumm message"},"sound":"default"}}"#
+        }
+        AlertKind::Contact => {
+            r#"{"aps":{"alert":{"title":"Brumm","body":"You have a new Brumm contact"},"sound":"default"}}"#
+        }
+        AlertKind::Call => {
+            r#"{"aps":{"alert":{"title":"Brumm","body":"Incoming Brumm call"},"sound":"default"}}"#
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_alert_is_valid_json_with_a_generic_text() {
+        for (kind, body) in [
+            (AlertKind::Message, "New Brumm message"),
+            (AlertKind::Contact, "You have a new Brumm contact"),
+            (AlertKind::Call, "Incoming Brumm call"),
+        ] {
+            let value: serde_json::Value = serde_json::from_str(payload(kind)).unwrap();
+            assert_eq!(value["aps"]["alert"]["body"], body);
+        }
     }
 }

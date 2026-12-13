@@ -3,7 +3,7 @@
 //! call lines in a chat, and the ring tones. Calls need native audio, so the browser build
 //! shows call lines but offers no calls yet.
 
-use brumm_core::api::{CallPhase, CallView, Command, Direction};
+use brumm_core::api::{CallPhase, CallView, Command, ConversationId, Direction, MessageView};
 use brumm_core::identity::UserKey;
 use brumm_core::wire::CallOutcome;
 use egui::{Color32, Painter, Rect, Sense, Vec2};
@@ -11,7 +11,7 @@ use web_time::{Duration, Instant};
 
 use crate::{
     state::AppState,
-    ui::{icons, sound::SoundUi, theme},
+    ui::{bubble::CardText, icons, sound::SoundUi, theme},
 };
 
 /// How long the bar shows how a call ended.
@@ -25,6 +25,9 @@ const ACCEPT_GREEN: Color32 = Color32::from_rgb(0x3C, 0xA5, 0x5C);
 /// Brighter fill under the pointer.
 const HOVER_GAIN: f32 = 1.2;
 const MS_PER_SECOND: u64 = 1_000;
+const CALL_BACK_HINT: &str = "tap to call back";
+/// The line of a call card where there are no calls (browser).
+const VOICE_CALL: &str = "Voice call";
 const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 3_600;
 
@@ -41,21 +44,78 @@ pub struct CallUi {
     flagged: Option<brumm_core::api::CallId>,
 }
 
-/// The text of a call line in a chat (and in the chat list).
+/// The text of a call line in the chat list and in search ("Outgoing call · 2:31").
 pub fn line_text(direction: Direction, outcome: CallOutcome) -> String {
+    let title = title(direction, outcome);
+    match outcome {
+        CallOutcome::Completed { duration_ms } => format!("{title} · {}", duration(duration_ms)),
+        _ => title.to_owned(),
+    }
+}
+
+/// How a call went, from this side.
+fn title(direction: Direction, outcome: CallOutcome) -> &'static str {
     let incoming = direction == Direction::Incoming;
     match outcome {
-        CallOutcome::Completed { duration_ms } => {
-            let kind = if incoming { "Incoming" } else { "Outgoing" };
-            format!("{kind} call · {}", duration(duration_ms))
-        }
-        CallOutcome::Declined => "Declined call".to_owned(),
-        _ if incoming => "Missed call".to_owned(),
-        CallOutcome::Cancelled => "Cancelled call".to_owned(),
-        CallOutcome::NoAnswer => "No answer".to_owned(),
-        CallOutcome::Busy => "Busy".to_owned(),
-        CallOutcome::Failed => "Call failed".to_owned(),
+        CallOutcome::Completed { .. } if incoming => "Incoming call",
+        CallOutcome::Completed { .. } => "Outgoing call",
+        CallOutcome::Declined => "Declined call",
+        _ if incoming => "Missed call",
+        CallOutcome::Cancelled => "Cancelled call",
+        CallOutcome::NoAnswer => "No answer",
+        CallOutcome::Busy => "Busy",
+        CallOutcome::Failed => "Call failed",
     }
+}
+
+/// A call line as a card in its chat: how it went, then its length and whether a tap calls back.
+pub fn card(
+    state: &AppState,
+    conversation: &ConversationId,
+    message: &MessageView,
+) -> Option<CardText> {
+    let outcome = message.call?;
+    let length = match outcome {
+        CallOutcome::Completed { duration_ms } => Some(duration(duration_ms)),
+        _ => None,
+    };
+    let hint = callable(state, conversation).then_some(CALL_BACK_HINT);
+    let line = match (length, hint) {
+        (Some(length), Some(hint)) => format!("{length} · {hint}"),
+        (Some(length), None) => length,
+        (None, Some(hint)) => capitalized(hint),
+        (None, None) => VOICE_CALL.to_owned(),
+    };
+    Some(CardText {
+        title: title(message.direction, outcome).to_owned(),
+        line,
+    })
+}
+
+/// What a tap on a call card sends: a call to the same contact, if one can start now.
+pub fn call_back(
+    state: &AppState,
+    conversation: &ConversationId,
+    message: &MessageView,
+) -> Option<Command> {
+    message.call?;
+    let ConversationId::Direct(contact) = *conversation else {
+        return None;
+    };
+    (callable(state, conversation) && idle(state)).then_some(Command::StartCall { contact })
+}
+
+/// A 1:1 chat with a contact, on a platform that has calls.
+fn callable(state: &AppState, conversation: &ConversationId) -> bool {
+    SUPPORTED && matches!(conversation, ConversationId::Direct(_)) && !state.is_notes(conversation)
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour on.
@@ -310,6 +370,51 @@ fn update_tone(_state: &AppState, _call_ui: &mut CallUi, _sound: &SoundUi) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call_line(direction: Direction, outcome: CallOutcome) -> MessageView {
+        MessageView {
+            id: [1; 16],
+            conversation: ConversationId::Direct([2; 32]),
+            direction,
+            text: String::new(),
+            attachment: None,
+            reactions: Default::default(),
+            sent_at_ms: 0,
+            status: brumm_core::api::DeliveryStatus::Delivered,
+            edited: false,
+            reply: None,
+            sender: None,
+            system: false,
+            call: Some(outcome),
+            retention: None,
+            contact: None,
+        }
+    }
+
+    #[test]
+    fn a_call_line_is_a_card_that_calls_back() {
+        let state = AppState::default();
+        let chat = ConversationId::Direct([2; 32]);
+        let done = call_line(
+            Direction::Outgoing,
+            CallOutcome::Completed {
+                duration_ms: 65_400,
+            },
+        );
+        let text = card(&state, &chat, &done).expect("a call card");
+        assert_eq!(text.title, "Outgoing call");
+        assert!(text.line.starts_with("1:05"), "{}", text.line);
+        let missed = call_line(Direction::Incoming, CallOutcome::NoAnswer);
+        assert_eq!(card(&state, &chat, &missed).unwrap().title, "Missed call");
+        if SUPPORTED {
+            assert!(matches!(
+                call_back(&state, &chat, &missed),
+                Some(Command::StartCall { contact }) if contact == [2; 32]
+            ));
+        }
+        let group = ConversationId::Group([3; 32]);
+        assert!(call_back(&state, &group, &missed).is_none());
+    }
 
     #[test]
     fn durations_read_like_a_clock() {

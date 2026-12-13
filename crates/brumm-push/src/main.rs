@@ -1,4 +1,5 @@
-//! Receives signed Brumm push requests and forwards authorized generic alerts to APNs.
+//! Receives signed Brumm push requests and forwards authorized generic alerts to APNs: new
+//! messages, new contacts and incoming calls, never their content or sender.
 
 mod apns;
 mod registrations;
@@ -100,6 +101,7 @@ async fn apply(
         Operation::Alert {
             recipient,
             delivery,
+            kind,
         } => {
             if !hex(&delivery, 64) {
                 return Ok(StatusCode::BAD_REQUEST);
@@ -114,7 +116,7 @@ async fn apply(
             let Some(token) = token else {
                 return Ok(StatusCode::NO_CONTENT);
             };
-            match app.apns.alert(&token).await? {
+            match app.apns.alert(&token, kind).await? {
                 apns::Response::Accepted => {}
                 apns::Response::Inactive => {
                     app.registrations

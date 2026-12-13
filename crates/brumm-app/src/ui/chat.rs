@@ -1497,7 +1497,8 @@ fn paint_rows(
             message,
             attachment.map(|loaded| &loaded.bytes[..]),
         );
-        let card_status = contact_card::status(state, message);
+        let card = contact_card::card(state, message)
+            .or_else(|| call::card(state, &conversation, message));
         let highlight = chat.search.highlighted() == Some(message.id);
         let band = highlight.then(|| ui.painter().add(egui::Shape::Noop));
         let bubble_top = ui.cursor().min.y;
@@ -1510,7 +1511,7 @@ fn paint_rows(
                 selected: chat.selection.contains(&message.id),
                 line_starts: &chat.rows[index].line_starts,
                 voice: voice_view,
-                card_line: card_status.map(contact_card::CardStatus::label),
+                card,
             };
             bubble::show(ui, message, &inputs)
         };
@@ -1543,7 +1544,10 @@ fn paint_rows(
                 continue;
             }
             if let Action::OpenCard = action {
-                commands.extend(contact_card::tap(state, conversation, message));
+                commands.extend(
+                    contact_card::tap(state, conversation, message)
+                        .or_else(|| call::call_back(state, &conversation, message)),
+                );
                 continue;
             }
             apply_action(ui, chat, conversation, messages, message, action, commands);

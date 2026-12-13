@@ -1,4 +1,9 @@
-//! Signed HTTPS requests for optional direct-message alerts. Nostr retains message delivery.
+//! Signed HTTPS requests for optional alerts (direct messages, new contacts, calls). Nostr
+//! retains delivery; an alert only says that something is waiting, never what.
+//!
+//! A recipient registers hashes of the sender keys it accepts alerts from: its contacts' inbox
+//! keys, the inboxes of people whose answer it awaits, and one key per live invite of its own
+//! ([`invite_sender_keys`]), which only holders of that invite can derive.
 
 use std::{sync::LazyLock, time::Duration};
 
@@ -42,7 +47,21 @@ pub enum Operation {
     Alert {
         recipient: PublicKey,
         delivery: String,
+        /// Absent in requests of older clients: a message.
+        #[serde(default)]
+        kind: AlertKind,
     },
+}
+
+/// What an alert announces; the gateway turns it into a fixed generic text.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertKind {
+    #[default]
+    Message,
+    /// Someone accepted our invite, or answered our invite or contact request.
+    Contact,
+    Call,
 }
 
 impl Gateway {
@@ -117,6 +136,16 @@ pub fn sender_hash(recipient: &PublicKey, sender: &PublicKey) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
+/// The key an invite's holder signs its "invite accepted" alert with: derived from the invite
+/// secret, so the inviter can allow it in advance without knowing who will accept.
+pub fn invite_sender_keys(secret: &crate::wire::InviteSecret) -> Keys {
+    let derived = blake3::derive_key("brumm push invite sender v1", secret);
+    Keys::new(
+        nostr::prelude::SecretKey::from_slice(&derived)
+            .expect("blake3 output is a valid secp256k1 key with overwhelming probability"),
+    )
+}
+
 pub fn delivery_hash(recipient: &PublicKey, id: &crate::wire::EnvelopeId) -> String {
     let mut hasher = blake3::Hasher::new_derive_key("brumm push delivery v1");
     hasher.update(recipient.as_bytes());
@@ -144,6 +173,32 @@ mod tests {
         event.content.push(' ');
         assert!(gateway.verify(&event).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn alerts_of_older_clients_are_messages() -> Result<()> {
+        let recipient = Keys::generate().public_key();
+        let old = format!(
+            r#"{{"type":"alert","recipient":"{}","delivery":"ab"}}"#,
+            recipient.to_hex()
+        );
+        let Operation::Alert { kind, .. } = serde_json::from_str(&old)? else {
+            panic!("an alert");
+        };
+        assert_eq!(kind, AlertKind::Message);
+        Ok(())
+    }
+
+    #[test]
+    fn invite_sender_keys_depend_on_the_secret_only() {
+        assert_eq!(
+            invite_sender_keys(&[1; 16]).public_key(),
+            invite_sender_keys(&[1; 16]).public_key()
+        );
+        assert_ne!(
+            invite_sender_keys(&[1; 16]).public_key(),
+            invite_sender_keys(&[2; 16]).public_key()
+        );
     }
 
     /// Shipping builds abort on panic: a gateway that is down must only yield an error.

@@ -1,5 +1,7 @@
 //! Voice call glue (SPEC.md §16): runs the pure [`Call`] state machine against the network.
-//! Signals go out sealed and directly (no outbox, no mailbox: a late ring is worthless), the
+//! Signals go out sealed and directly (no outbox: a late ring is worthless). Only an offer a
+//! device cannot take directly also goes to its mailbox, with an "Incoming call" push alert, and
+//! the call keeps ringing: a phone in the background is woken and can still answer. The
 //! answering device's media connection arrives through the transport's call ALPN, timers come
 //! back as `Outcome`s, and the media loop runs in its own task ([`media`]). One call at a time.
 
@@ -39,7 +41,8 @@ pub struct CallTiming {
 impl Default for CallTiming {
     fn default() -> Self {
         Self {
-            ring: Duration::from_secs(45),
+            // Long enough to notice a push alert, unlock the phone and answer.
+            ring: Duration::from_secs(60),
             connect: Duration::from_secs(20),
             media_idle: Duration::from_secs(15),
         }
@@ -281,8 +284,72 @@ impl Node {
         if !matches!(signal, CallSignal::Offer { .. }) {
             return Ok(());
         }
+        if self.call_mut(&signal.call()).is_some() && self.ring_by_mailbox(device, &signal)? {
+            return Ok(());
+        }
+        self.call_device_unreachable(device, &signal.call())
+    }
+
+    /// Posts an offer `device` could not take directly to its mailbox, with a push alert for
+    /// a phone. `false` without a mailbox to post to.
+    fn ring_by_mailbox(&mut self, device: EndpointId, offer: &CallSignal) -> Result<bool> {
+        let Some(entry) = self.store.device_entry(&device)? else {
+            return Ok(false);
+        };
+        let me = self.me()?;
+        let Some(mailbox) = me.mailbox.clone() else {
+            return Ok(false);
+        };
+        let from = me.device_id;
+        let call = offer.call();
+        #[cfg(not(target_family = "wasm"))]
+        let alert = entry
+            .label
+            .eq_ignore_ascii_case("ios")
+            .then(|| {
+                self.call_alert(&entry.mailbox.inbox_key, &call)
+                    .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
+        let sealed = self.seal_once(&entry, Payload::Call(offer.clone()))?;
+        let outcomes = self.outcomes_tx.clone();
+        task::spawn(async move {
+            let result = mailbox.post(&entry.mailbox, from, sealed).await;
+            #[cfg(not(target_family = "wasm"))]
+            let alert = alert.filter(|_| result.is_ok());
+            let _ = outcomes.send(Outcome::CallOfferPosted {
+                device,
+                call,
+                result,
+            });
+            #[cfg(not(target_family = "wasm"))]
+            if let Some((gateway, event)) = alert {
+                super::push::request(gateway, event, "request a call alert").await;
+            }
+        });
+        Ok(true)
+    }
+
+    pub(super) fn finish_call_offer_post(
+        &mut self,
+        device: EndpointId,
+        call: CallId,
+        result: Result<()>,
+    ) -> Result<()> {
+        match result {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                tracing::debug!(%device, ?err, "call offer not mailboxed");
+                self.call_device_unreachable(device, &call)
+            }
+        }
+    }
+
+    fn call_device_unreachable(&mut self, device: EndpointId, call: &CallId) -> Result<()> {
         let effects = self
-            .call_mut(&signal.call())
+            .call_mut(call)
             .map(|call| call.unreachable(*device.as_bytes()))
             .unwrap_or_default();
         self.run_call(effects)

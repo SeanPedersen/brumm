@@ -83,6 +83,7 @@ impl Node {
             let target = HelloTarget {
                 display_name: card.profile.display_name.clone(),
                 device_cert: entry.cert.clone(),
+                inbox_key: entry.mailbox.inbox_key,
                 introduced: true,
             };
             let route = HelloRoute {

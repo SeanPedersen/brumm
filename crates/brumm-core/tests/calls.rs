@@ -1,12 +1,14 @@
 //! End-to-end voice calls (SPEC.md §16) between real nodes with synthetic audio: ringing,
 //! answering, media both ways, mute, hang-up, decline, no answer, answered elsewhere, busy,
-//! and the call line each call leaves in the chat.
+//! an offline callee answering from its mailbox, and the call line each call leaves in the chat.
 
 mod common;
 
+use std::time::Duration;
+
 use brumm_core::api::{CallPhase, CallView, Command, Direction};
-use brumm_core::{identity::UserKey, wire::CallOutcome};
-use common::TestNode;
+use brumm_core::{identity::UserKey, node::CallTiming, wire::CallOutcome};
+use common::{TEST_CALL_TIMING, TestNode, local_relay};
 
 /// Frames to hear before a call counts as working (0.4 s of audio).
 const FRAMES_TO_HEAR: usize = 20;
@@ -121,6 +123,31 @@ async fn calling_an_offline_contact_is_no_answer() {
     alice.send(Command::StartCall { contact: bob_key });
     let end = alice.call_changed(|call| ended(call).is_some()).await;
     assert_eq!(ended(&end), Some(Some(CallOutcome::NoAnswer)));
+}
+
+/// An offline callee keeps ringing: the offer waits in its mailbox, and a callee that comes
+/// back while the caller still rings (woken by the push alert) can answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offline_callee_can_still_answer_from_its_mailbox() {
+    let timing = CallTiming {
+        ring: Duration::from_secs(30),
+        ..TEST_CALL_TIMING
+    };
+    let (_relay, relays) = local_relay().await;
+    let mut alice = TestNode::spawn_calling_with("call-mailbox-alice", relays.clone(), timing);
+    let mut bob = TestNode::spawn_calling_with("call-mailbox-bob", relays, timing);
+    alice.create_identity("Alice").await;
+    let bob_key = bob.create_identity("Bob").await;
+    alice.befriend(&mut bob).await;
+    let bob_offline = bob.stop().await;
+
+    alice.send(Command::StartCall { contact: bob_key });
+    alice.call_changed(ringing).await;
+    let mut bob = bob_offline.start();
+    let incoming = bob.call_changed(ringing).await;
+    bob.send(Command::AcceptCall { call: incoming.id });
+    bob.call_changed(active).await;
+    alice.call_changed(active).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -302,6 +302,12 @@ enum Outcome {
         call: crate::wire::CallId,
         timer: crate::call::session::Timer,
     },
+    /// An offer posted to a callee device's mailbox (it was unreachable directly).
+    CallOfferPosted {
+        device: EndpointId,
+        call: crate::wire::CallId,
+        result: Result<()>,
+    },
 }
 
 struct Node {
@@ -354,6 +360,9 @@ struct Node {
     call_timing: CallTiming,
     #[cfg(not(target_family = "wasm"))]
     push_gateway: Option<crate::push::Gateway>,
+    /// The APNs token last registered, to register again when the accepted senders change.
+    #[cfg(not(target_family = "wasm"))]
+    push_token: Option<String>,
     calls_tx: mpsc::Sender<InboundCall>,
     calls_rx: mpsc::Receiver<InboundCall>,
 }
@@ -432,6 +441,8 @@ impl Node {
             call_timing: CallTiming::default(),
             #[cfg(not(target_family = "wasm"))]
             push_gateway: None,
+            #[cfg(not(target_family = "wasm"))]
+            push_token: None,
             calls_tx,
             calls_rx,
         }
@@ -578,6 +589,15 @@ impl Node {
         Ok(me)
     }
 
+    /// Who may send us push alerts changed (a contact, an invite, an awaited answer): the
+    /// gateway registration follows. A failure only costs alerts, so it is logged.
+    fn push_senders_changed(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Err(err) = self.refresh_push() {
+            tracing::debug!(?err, "could not refresh the push registration");
+        }
+    }
+
     /// One keyed-table read; sorted so the event is deterministic.
     fn emit_pinned(&self) {
         let mut pinned: Vec<_> = self
@@ -702,6 +722,11 @@ impl Node {
             Outcome::CallDialed { call, result } => self.finish_call_dial(call, result),
             Outcome::CallMediaEnded { call } => self.finish_call_media(call),
             Outcome::CallTimer { call, timer } => self.finish_call_timer(call, timer),
+            Outcome::CallOfferPosted {
+                device,
+                call,
+                result,
+            } => self.finish_call_offer_post(device, call, result),
         }
     }
 }

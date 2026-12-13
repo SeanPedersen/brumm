@@ -73,6 +73,7 @@ pub struct TestNode {
     pub data_dir: PathBuf,
     relays: Vec<String>,
     group_timing: GroupTiming,
+    call_timing: CallTiming,
     /// Synthetic microphone and speaker for calls.
     pub audio: FakeAudio,
     pub commands: mpsc::UnboundedSender<Command>,
@@ -106,20 +107,39 @@ impl TestNode {
         Self::launch(data_dir, relays, TEST_GROUP_TIMING)
     }
 
+    /// Own call timeouts and a mailbox on `relays`.
+    pub fn spawn_calling_with(name: &str, relays: Vec<String>, call_timing: CallTiming) -> Self {
+        Self::launch_with_audio(
+            unique_data_dir(name),
+            relays,
+            TEST_GROUP_TIMING,
+            call_timing,
+            FakeAudio::default(),
+        )
+    }
+
     fn launch(data_dir: PathBuf, relays: Vec<String>, group_timing: GroupTiming) -> Self {
-        Self::launch_with_audio(data_dir, relays, group_timing, FakeAudio::default())
+        Self::launch_with_audio(
+            data_dir,
+            relays,
+            group_timing,
+            TEST_CALL_TIMING,
+            FakeAudio::default(),
+        )
     }
 
     fn launch_with_audio(
         data_dir: PathBuf,
         relays: Vec<String>,
         group_timing: GroupTiming,
+        call_timing: CallTiming,
         audio: FakeAudio,
     ) -> Self {
         Self::launch_full(
             data_dir,
             relays,
             group_timing,
+            call_timing,
             audio,
             TEST_RECONCILE_INTERVAL,
         )
@@ -129,6 +149,7 @@ impl TestNode {
         data_dir: PathBuf,
         relays: Vec<String>,
         group_timing: GroupTiming,
+        call_timing: CallTiming,
         audio: FakeAudio,
         reconcile_interval: Duration,
     ) -> Self {
@@ -144,7 +165,7 @@ impl TestNode {
             reconcile_interval,
             group_timing,
             call_audio: Some(Arc::new(audio.clone())),
-            call_timing: TEST_CALL_TIMING,
+            call_timing,
             ..NodeConfig::new(data_dir.clone())
         };
         let task = tokio::spawn(node::run(
@@ -156,6 +177,7 @@ impl TestNode {
             data_dir,
             relays,
             group_timing,
+            call_timing,
             audio,
             commands: command_tx,
             events: event_rx,
@@ -175,6 +197,7 @@ impl TestNode {
             data_dir,
             relays,
             group_timing,
+            call_timing,
             audio,
             commands,
             task,
@@ -186,6 +209,7 @@ impl TestNode {
             data_dir,
             relays,
             group_timing,
+            call_timing,
             audio,
         }
     }
@@ -561,12 +585,19 @@ pub struct Stopped {
     data_dir: PathBuf,
     relays: Vec<String>,
     group_timing: GroupTiming,
+    call_timing: CallTiming,
     audio: FakeAudio,
 }
 
 impl Stopped {
     pub fn start(self) -> TestNode {
-        TestNode::launch_with_audio(self.data_dir, self.relays, self.group_timing, self.audio)
+        TestNode::launch_with_audio(
+            self.data_dir,
+            self.relays,
+            self.group_timing,
+            self.call_timing,
+            self.audio,
+        )
     }
 
     /// Starts with own-device rounds this rarely, so only rounds triggered by contact count.
@@ -576,6 +607,7 @@ impl Stopped {
             self.data_dir,
             self.relays,
             self.group_timing,
+            self.call_timing,
             self.audio,
             reconcile_interval,
         )

@@ -34,7 +34,7 @@ use crate::{
 pub use groups::EpochRow;
 pub use invites::{ContactRequestRow, HelloTarget};
 
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
@@ -43,7 +43,7 @@ const SCHEMA_VERSION: i64 = 22;
 /// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 re-encodes group states;
 /// v18 adds `retention_choices` and `group_retention`, see [`retention`]; v19 adds
 /// [`SEEN_PENDING_COLUMNS`]; v20 adds `pinned`, see [`pinned`]; v21 adds `pending_hellos`, see
-/// [`invites`]; v22 re-keys it by target and adds `contact_requests`).
+/// [`invites`]; v22 re-keys it by target and adds `contact_requests`; v23 adds the target's inbox key).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -333,8 +333,8 @@ impl Store {
             tx.execute_batch(groups::GROUP_SCHEMA)?;
             tx.execute_batch(retention::RETENTION_SCHEMA)?;
             tx.execute_batch(pinned::PINNED_SCHEMA)?;
-            if version == invites::V21_SCHEMA_VERSION {
-                tx.execute_batch(invites::V21_PENDING_HELLOS)?;
+            if invites::OLD_PENDING_HELLO_VERSIONS.contains(&version) {
+                tx.execute_batch(invites::OLD_PENDING_HELLOS)?;
             }
             tx.execute_batch(invites::INVITES_SCHEMA)?;
             if version < retention::GROUP_RETENTION_SCHEMA_VERSION {

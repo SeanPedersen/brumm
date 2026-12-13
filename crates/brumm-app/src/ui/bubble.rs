@@ -104,8 +104,14 @@ pub enum Action {
     Delete,
     /// Play, pause, seek or change the speed of a voice message.
     Voice(VoiceAction),
-    /// A tap on a contact card.
+    /// A tap on a card (a shared contact, a call).
     OpenCard,
+}
+
+/// The text of a card bubble.
+pub struct CardText {
+    pub title: String,
+    pub line: String,
 }
 
 /// Result of laying out one bubble.
@@ -129,8 +135,9 @@ pub struct Inputs<'a> {
     pub line_starts: &'a [u32],
     /// Set for a voice message that can be played here; otherwise it shows as a file card.
     pub voice: Option<VoiceView>,
-    /// For a contact card: the line under the name (its status).
-    pub card_line: Option<&'a str>,
+    /// Shows the message as a card (a shared contact, a call): its title and the muted line
+    /// under it. A tap on it is [`Action::OpenCard`].
+    pub card: Option<CardText>,
 }
 
 enum Content<'a> {
@@ -269,7 +276,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
             doc.as_deref(),
             inputs.attachment,
             inputs.voice.clone(),
-            inputs.card_line,
+            inputs.card.as_ref(),
             max_inner_width,
         ))
     } else {
@@ -424,7 +431,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
                 .zip(response.interact_pointer_pos())
                 .is_some_and(|(card, pos)| card.contains(pos));
             if on_card && plain_click && !inputs.selection_mode {
-                actions.push(if message.contact.is_some() {
+                actions.push(if inputs.card.is_some() {
                     Action::OpenCard
                 } else {
                     Action::SaveAs
@@ -511,11 +518,11 @@ fn measure_content<'a>(
     doc: Option<&markdown::Doc>,
     loaded: Option<&'a LoadedAttachment>,
     voice: Option<VoiceView>,
-    card_line: Option<&str>,
+    card: Option<&CardText>,
     max_inner_width: f32,
 ) -> Content<'a> {
-    if let (Some(card), Some(line)) = (&message.contact, card_line) {
-        return card_content(ui, &card.display_name, line);
+    if let Some(card) = card {
+        return card_content(ui, &card.title, &card.line);
     }
     let Some(attachment) = message.attachment.as_ref() else {
         note_shaped(message.text.len());
@@ -1510,7 +1517,7 @@ mod tests {
                     selected: false,
                     line_starts: &[],
                     voice: None,
-                    card_line: None,
+                    card: None,
                 };
                 height = show(ui, message, &inputs).row.height();
             },

@@ -1,6 +1,8 @@
-# Brumm direct-message push
+# Brumm push
 
-The optional gateway sends a generic APNs alert after a configured native sender successfully posts a direct chat message to an iOS device's Nostr mailbox. It receives signed requests, recipient inbox keys, stable delivery hashes, APNs tokens, and recipient-scoped hashes of authorized sender inbox keys. It does not receive messages or their decryption keys. The gateway can correlate requests with sender inbox keys and recipient activity. HTTP and reverse-proxy logs should exclude request bodies.
+The optional gateway sends a generic APNs alert after a configured native sender successfully posts to an iOS device's Nostr mailbox: a direct chat message ("New Brumm message"), the answer to an invite or contact request ("You have a new Brumm contact"), or a call offer ("Incoming Brumm call", expires after a minute). The alert never names the sender or the content.
+
+A device registers the sender keys it accepts alerts from, as recipient-scoped hashes: its contacts' inbox keys, the inbox keys of devices whose answer it awaits (an invite it accepted, a contact request it sent), and one key per live invite of its own, derived from the invite secret (`push::invite_sender_keys`), so whoever accepts the invite can alert the inviter without being known in advance. The registration is sent again whenever that set changes. Contact requests themselves do not alert: their sender is not known in advance. It receives signed requests, recipient inbox keys, stable delivery hashes, APNs tokens, and recipient-scoped hashes of authorized sender inbox keys. It does not receive messages or their decryption keys. The gateway can correlate requests with sender inbox keys and recipient activity. HTTP and reverse-proxy logs should exclude request bodies.
 
 ## Run the development gateway
 
@@ -30,7 +32,7 @@ Treat the database like credentials because it holds device tokens. Use a restri
 Apps get the gateway URL at build time: `crates/brumm-core/build.rs` takes `BRUMM_PUSH_URL` from the environment, else `PUSH_URL` from `deploy/.env`. A running app also honours `BRUMM_PUSH_URL` in its environment.
 
 1. Enable Push Notifications on the Apple App ID and sign the iOS app for development. Build with `ios-egui/build.sh device`.
-2. Run an updated desktop Brumm, for example `cargo run -- --profile <name>`. Use a separate Brumm identity that is a contact of the iPhone. The gateway currently handles new direct chat messages only.
+2. Run an updated desktop Brumm, for example `cargo run -- --profile <name>`. Use a separate Brumm identity that is a contact of the iPhone.
 3. On the iPhone, open Brumm and allow notifications when asked (Settings → Notifications later). After linking, reopen once with the contact and its current device list present. Lock the phone or quit Brumm.
 4. Send a message from the desktop contact. Verify one generic alert appears, then tap it and verify Brumm syncs the message. Disable notifications in iOS Settings and verify reopening still syncs.
 5. For TestFlight, use the Release entitlement and a production APNs gateway. Repeat the test against that build.

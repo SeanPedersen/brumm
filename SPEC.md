@@ -760,8 +760,10 @@ and a leaked profile exposes only its own chats. The protocol is unchanged: a bo
 cancellation (V3) come later. One call at a time per device.
 
 - **Signalling** (`Payload::Call(CallSignal)`, appended): `Offer { call, token, sent_at_ms }`, `Cancel { reason }`,
-  `Decline { busy }`, `Hangup`. Sealed with Olm and sent **directly**, never through the outbox or a mailbox: a late
-  ring is worthless. An offer older than the ring timeout is ignored. Only contacts may signal, never our own devices.
+  `Decline { busy }`, `Hangup`. Sealed with Olm and sent **directly**, never through the outbox: a late ring is
+  worthless. Only an **offer** a device cannot take directly is also posted once to that device's mailbox, with an
+  "Incoming call" push alert for a phone, and the caller **keeps ringing**: a phone in the background is woken, fetches
+  the offer and can still answer. An offer older than the ring timeout is ignored. Only contacts may signal, never our own devices.
 - **Ringing:** the caller rings every device of the contact. Answering means the callee device dials the caller on
   the media ALPN; the first device whose token matches wins, and the rest get `Cancel(AnsweredElsewhere)`. A decline
   from any device ends the call (`DeclinedElsewhere` to the rest). A device already in a call answers `Decline { busy }`.
@@ -786,7 +788,8 @@ cancellation (V3) come later. One call at a time per device.
   `node/calls/` (signals, timers as `Outcome`s, media loop task), transport `CallHandler` + `dial_call`.
   `crates/brumm-audio`: cpal mic/speaker (chosen or default; 48 kHz or resampled, f32/i16), Opus via the system
   libopus, synthesized ring and ringback tones, all on a thread that exists only during a call.
-- Timeouts (`CallTiming`): ring 45 s (callee +5 s grace), connect 20 s, media idle 15 s.
+- Timeouts (`CallTiming`): ring 60 s (callee +5 s grace; long enough to notice a push and unlock), connect 20 s,
+  media idle 15 s.
 
 ### 16.1 Sound settings and microphone processing (native)
 

@@ -313,6 +313,7 @@ impl Node {
         self.store
             .purge_invites(now.saturating_sub(INVITE_KEEP_MS))?;
         self.store.add_invite(&secret, now)?;
+        self.push_senders_changed();
         let events = self.events.clone();
         n0_future::task::spawn(async move {
             match transport.addr().await {

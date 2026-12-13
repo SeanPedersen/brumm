@@ -56,6 +56,7 @@ impl Node {
         let target = HelloTarget {
             display_name: invite.display_name,
             device_cert: invite.device_cert,
+            inbox_key: invite.mailbox.inbox_key,
             introduced: false,
         };
         let route = HelloRoute {
@@ -84,6 +85,7 @@ impl Node {
         let transport = me.transport.clone();
         self.store.save_pending_hello(&target, &pickle, now_ms())?;
         self.emit_pending_contacts();
+        self.push_senders_changed();
         let frame = match route.kind {
             HelloKind::Invite(invite_secret) => Frame::Hello {
                 invite_secret,
@@ -150,6 +152,16 @@ impl Node {
             bail!("could not reach them, and no relay is reachable: try again later");
         };
         let from = me.device_id;
+        // Only an invite allows its holder to alert the inviter (see `push::invite_sender_keys`).
+        #[cfg(not(target_family = "wasm"))]
+        let alert = match &route.kind {
+            HelloKind::Invite(secret) => self
+                .hello_alert(&route.mailbox.inbox_key, secret, &hello)
+                .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))
+                .ok()
+                .flatten(),
+            HelloKind::Introduction => None,
+        };
         let outcomes = self.outcomes_tx.clone();
         n0_future::task::spawn(async move {
             let result = match route.kind {
@@ -160,7 +172,13 @@ impl Node {
                 }
                 HelloKind::Introduction => mailbox.post_intro(&route.mailbox, from, hello).await,
             };
+            #[cfg(not(target_family = "wasm"))]
+            let alert = alert.filter(|_| result.is_ok());
             let _ = outcomes.send(Outcome::HelloPosted { device, result });
+            #[cfg(not(target_family = "wasm"))]
+            if let Some((gateway, event)) = alert {
+                super::push::request(gateway, event, "request a push alert").await;
+            }
         });
         Ok(())
     }
@@ -378,6 +396,7 @@ impl Node {
         self.forget_devices(&removed)?;
         self.events.emit(Event::ContactAdded(contact));
         self.settle_contact_request(&profile.user_key())?;
+        self.push_senders_changed();
         self.enqueue_to_own_devices(Payload::ContactSync(ContactRecord {
             profile: profile.clone(),
             added_at_ms,

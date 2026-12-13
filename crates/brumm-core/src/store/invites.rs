@@ -1,7 +1,7 @@
 //! How strangers become contacts (SPEC.md §5): the handshake state in both directions.
 //!
 //! - `invites`: our own invite secrets; each works for anyone until it expires.
-//! - `pending_hellos` (schema v22): Hellos we sent, for an invite we accepted or a contact
+//! - `pending_hellos` (schema v23): Hellos we sent, for an invite we accepted or a contact
 //!   request with a card, waiting for the answer, with the outbound Olm session (pickled, never
 //!   plaintext). The Hello may sit in a mailbox, so the answer can take days.
 //! - `contact_requests` (schema v22): requests we received through an introduction, waiting for
@@ -40,15 +40,17 @@ CREATE TABLE IF NOT EXISTS contact_requests (
 );
 ";
 
-/// v21 stored a whole invite per pending hello; its few rows are dropped on upgrade.
-pub(super) const V21_PENDING_HELLOS: &str = "DROP TABLE IF EXISTS pending_hellos;";
-pub(super) const V21_SCHEMA_VERSION: i64 = 21;
+/// v21 and v22 stored pending hellos in older encodings; their few rows are dropped on upgrade.
+pub(super) const OLD_PENDING_HELLOS: &str = "DROP TABLE IF EXISTS pending_hellos;";
+pub(super) const OLD_PENDING_HELLO_VERSIONS: [i64; 2] = [21, 22];
 
 /// Whom a Hello went to: the device that must answer, as we know it before it does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloTarget {
     pub display_name: String,
     pub device_cert: DeviceCert,
+    /// The device's mailbox inbox key: its answer may come with a push alert signed by it.
+    pub inbox_key: [u8; 32],
     /// A contact request with a card (else an invite we accepted).
     pub introduced: bool,
 }
@@ -96,6 +98,21 @@ impl Store {
     }
 
     /// When the invite with this secret was created; `None` if it is unknown.
+    /// Secrets of the invites created since `since_ms` (still usable). Push only.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub fn invite_secrets(&self, since_ms: u64) -> Result<Vec<wire::InviteSecret>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT secret FROM invites WHERE created_at_ms >= ?1")?;
+        let secrets = statement
+            .query_map(params![since_ms as i64], |row| row.get::<_, Vec<u8>>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(secrets
+            .into_iter()
+            .filter_map(|secret| wire::InviteSecret::try_from(secret.as_slice()).ok())
+            .collect())
+    }
+
     pub fn invite_created_at(&self, secret: &wire::InviteSecret) -> Result<Option<u64>> {
         Ok(self
             .db
@@ -314,6 +331,7 @@ mod tests {
         HelloTarget {
             display_name: "alice".into(),
             device_cert: user.profile.devices.entries[0].cert.clone(),
+            inbox_key: [5; 32],
             introduced: false,
         }
     }
@@ -324,6 +342,8 @@ mod tests {
         store.add_invite(&[1; 16], 5).unwrap();
         assert_eq!(store.invite_created_at(&[1; 16]).unwrap(), Some(5));
         assert_eq!(store.invite_created_at(&[1; 16]).unwrap(), Some(5));
+        assert_eq!(store.invite_secrets(5).unwrap(), vec![[1; 16]]);
+        assert!(store.invite_secrets(6).unwrap().is_empty());
         store.purge_invites(6).unwrap();
         assert_eq!(store.invite_created_at(&[1; 16]).unwrap(), None);
     }

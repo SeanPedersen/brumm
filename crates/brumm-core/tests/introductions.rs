@@ -1,10 +1,10 @@
 //! Contact cards (SPEC.md §5.2): Alice shares Bob with Carol, Carol asks Bob, Bob accepts or
-//! declines. Over direct connections, and with Bob offline (the request waits in his mailbox).
+//! declines. Over direct connections, and offline: the card and the request wait in mailboxes.
 
 mod common;
 
 use brumm_core::{
-    api::{Command, ConversationId, Event},
+    api::{Command, ConversationId, DeliveryStatus, Event},
     identity::UserKey,
     wire::MessageId,
 };
@@ -145,4 +145,30 @@ async fn a_card_works_only_for_whom_it_was_shared_with() {
     });
     let error = trio.alice.expect_error().await;
     assert!(error.contains("not for you"), "unexpected error: {error}");
+}
+
+/// Carol is offline when Alice shares Bob: the card waits in Carol's mailbox like any message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_reaches_an_offline_recipient() {
+    let (_relay, relays) = local_relay().await;
+    let mut alice = TestNode::spawn_with("card-offline-alice", relays.clone());
+    let mut bob = TestNode::spawn_with("card-offline-bob", relays.clone());
+    let mut carol = TestNode::spawn_with("card-offline-carol", relays);
+    alice.create_identity("Alice").await;
+    let bob_key = bob.create_identity("Bob").await;
+    let carol_key = carol.create_identity("Carol").await;
+    alice.befriend(&mut bob).await;
+    alice.befriend(&mut carol).await;
+    let carol_offline = carol.stop().await;
+
+    alice.send(Command::ShareContact {
+        conversation: ConversationId::Direct(carol_key),
+        contact: bob_key,
+    });
+    let card = card_received(&mut alice, bob_key).await;
+    alice.status(card, DeliveryStatus::Sent).await;
+    let _alice_offline = alice.stop().await;
+
+    let mut carol = carol_offline.start();
+    card_received(&mut carol, bob_key).await;
 }
