@@ -3,7 +3,13 @@
 
 use brumm_core::api::{Command, ConversationId, Direction, MessageView};
 
-use crate::{state::AppState, ui::bubble::CardText};
+use crate::{
+    state::AppState,
+    ui::bubble::{CardIcon, CardText},
+};
+
+/// Badge letter for a contact without a name (names are never empty; just in case).
+const UNKNOWN_INITIAL: char = '?';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardStatus {
@@ -54,9 +60,17 @@ pub fn status(state: &AppState, message: &MessageView) -> Option<CardStatus> {
 pub fn card(state: &AppState, message: &MessageView) -> Option<CardText> {
     let status = status(state, message)?;
     let contact = message.contact.as_ref()?;
+    let initial = contact
+        .display_name
+        .chars()
+        .next()
+        .map_or(UNKNOWN_INITIAL, |letter| {
+            letter.to_uppercase().next().unwrap_or(letter)
+        });
     Some(CardText {
         title: contact.display_name.clone(),
         line: status.label().to_owned(),
+        icon: CardIcon::Initial(initial),
     })
 }
 
@@ -125,6 +139,7 @@ mod tests {
         let mut state = state();
         let incoming = card_from_alice(Direction::Incoming, ME);
         assert_eq!(status(&state, &incoming), Some(CardStatus::Addable));
+        assert_eq!(card(&state, &incoming).unwrap().icon, CardIcon::Initial('B'));
         assert!(matches!(
             tap(&state, incoming.conversation, &incoming),
             Some(Command::RequestContact { id, .. }) if id == [9; 16]

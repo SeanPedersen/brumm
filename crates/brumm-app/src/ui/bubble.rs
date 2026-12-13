@@ -52,6 +52,10 @@ const IMAGE_MAX_SIZE: Vec2 = egui::vec2(files::IMAGE_BUBBLE_EDGE, files::IMAGE_B
 const IMAGE_PLACEHOLDER_SIZE: Vec2 = egui::vec2(240.0, 160.0);
 const IMAGE_CORNER_RADIUS: u8 = 13;
 const CARD_ICON_SIZE: f32 = 44.0;
+/// A card badge's symbol, as a share of the badge.
+const CARD_SYMBOL_SCALE: f32 = 0.6;
+/// A contact card's initial, as a share of the badge.
+const CARD_INITIAL_SCALE: f32 = 0.45;
 const CARD_GAP: f32 = 10.0;
 const CARD_MAX_NAME_CHARS: usize = 26;
 const CHECK_RADIUS: f32 = 8.0;
@@ -112,6 +116,16 @@ pub enum Action {
 pub struct CardText {
     pub title: String,
     pub line: String,
+    pub icon: CardIcon,
+}
+
+/// What the round badge of a card shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardIcon {
+    File,
+    Call,
+    /// A shared contact: the first letter of its name, like an avatar without a photo.
+    Initial(char),
 }
 
 /// Result of laying out one bubble.
@@ -154,6 +168,7 @@ enum Content<'a> {
     Card {
         name: Arc<Galley>,
         size: Arc<Galley>,
+        icon: CardIcon,
     },
     Voice(voice::bubble::Layout),
 }
@@ -522,7 +537,7 @@ fn measure_content<'a>(
     max_inner_width: f32,
 ) -> Content<'a> {
     if let Some(card) = card {
-        return card_content(ui, &card.title, &card.line);
+        return card_content(ui, &card.title, &card.line, card.icon);
     }
     let Some(attachment) = message.attachment.as_ref() else {
         note_shaped(message.text.len());
@@ -555,11 +570,12 @@ fn measure_content<'a>(
         ui,
         &truncate_name(&attachment.name),
         &files::format_size(attachment.size),
+        CardIcon::File,
     )
 }
 
 /// A card: a name over a muted line (a file's size, a contact's status).
-fn card_content<'a>(ui: &egui::Ui, name: &str, line: &str) -> Content<'a> {
+fn card_content<'a>(ui: &egui::Ui, name: &str, line: &str, icon: CardIcon) -> Content<'a> {
     let name = ui.painter().layout_no_wrap(
         name.to_owned(),
         FontId::proportional(CARD_NAME_FONT_SIZE),
@@ -570,7 +586,28 @@ fn card_content<'a>(ui: &egui::Ui, name: &str, line: &str) -> Content<'a> {
         FontId::proportional(META_FONT_SIZE),
         theme::MUTED_TEXT,
     );
-    Content::Card { name, size }
+    Content::Card { name, size, icon }
+}
+
+/// The white symbol on a card's round badge.
+fn paint_card_icon(painter: &egui::Painter, badge: Rect, icon: CardIcon) {
+    let symbol = Rect::from_center_size(
+        badge.center(),
+        Vec2::splat(CARD_ICON_SIZE * CARD_SYMBOL_SCALE),
+    );
+    match icon {
+        CardIcon::File => icons::paperclip(painter, symbol, Color32::WHITE),
+        CardIcon::Call => icons::phone(painter, symbol, Color32::WHITE),
+        CardIcon::Initial(letter) => {
+            painter.text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                letter,
+                FontId::proportional(CARD_ICON_SIZE * CARD_INITIAL_SCALE),
+                Color32::WHITE,
+            );
+        }
+    }
 }
 
 /// Content size without meta or reactions, and the width of its last line (where the meta may go).
@@ -593,7 +630,7 @@ fn body_block(content: &Content) -> Block {
             size: *size,
             last_row_width: 0.0,
         },
-        Content::Card { name, size } => {
+        Content::Card { name, size, .. } => {
             let text_left = CARD_ICON_SIZE + CARD_GAP;
             Block {
                 size: egui::vec2(text_left + name.size().x.max(size.size().x), CARD_ICON_SIZE),
@@ -934,16 +971,16 @@ fn paint_content(ui: &egui::Ui, bubble: Rect, content: Content, padding: Vec2) -
             paint_image(ui, rect, loaded, uri);
             PaintHit::none()
         }
-        Content::Card { name, size } => {
+        Content::Card {
+            name,
+            size,
+            icon: kind,
+        } => {
             let origin = bubble.min + padding;
             let icon = Rect::from_min_size(origin, Vec2::splat(CARD_ICON_SIZE));
             ui.painter()
                 .circle_filled(icon.center(), CARD_ICON_SIZE / 2.0, theme::ACCENT);
-            icons::paperclip(
-                ui.painter(),
-                Rect::from_center_size(icon.center(), Vec2::splat(CARD_ICON_SIZE * 0.6)),
-                Color32::WHITE,
-            );
+            paint_card_icon(ui.painter(), icon, kind);
             let text_left = icon.right() + CARD_GAP;
             ui.painter()
                 .galley(Pos2::new(text_left, origin.y + 2.0), name, theme::TEXT);

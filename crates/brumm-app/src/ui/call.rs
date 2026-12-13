@@ -11,7 +11,12 @@ use web_time::{Duration, Instant};
 
 use crate::{
     state::AppState,
-    ui::{bubble::CardText, icons, sound::SoundUi, theme},
+    ui::{
+        bubble::{CardIcon, CardText},
+        icons,
+        sound::SoundUi,
+        theme,
+    },
 };
 
 /// How long the bar shows how a call ended.
@@ -89,6 +94,7 @@ pub fn card(
     Some(CardText {
         title: title(message.direction, outcome).to_owned(),
         line,
+        icon: CardIcon::Call,
     })
 }
 
@@ -403,6 +409,7 @@ mod tests {
         );
         let text = card(&state, &chat, &done).expect("a call card");
         assert_eq!(text.title, "Outgoing call");
+        assert_eq!(text.icon, CardIcon::Call);
         assert!(text.line.starts_with("1:05"), "{}", text.line);
         let missed = call_line(Direction::Incoming, CallOutcome::NoAnswer);
         assert_eq!(card(&state, &chat, &missed).unwrap().title, "Missed call");
