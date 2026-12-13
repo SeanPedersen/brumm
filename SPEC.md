@@ -760,12 +760,17 @@ and a leaked profile exposes only its own chats. The protocol is unchanged: a bo
 cancellation (V3) come later. One call at a time per device.
 
 - **Signalling** (`Payload::Call(CallSignal)`, appended): `Offer { call, token, sent_at_ms }`, `Cancel { reason }`,
-  `Decline { busy }`, `Hangup`. Sealed with Olm and sent **directly**, never through the outbox: a late ring is
-  worthless. Only an **offer** a device cannot take directly is also posted once to that device's mailbox, with an
-  "Incoming call" push alert for a phone, and the caller **keeps ringing**: a phone in the background is woken, fetches
-  the offer and can still answer. An offer older than the ring timeout is ignored. Only contacts may signal, never our own devices.
-- **Ringing:** the caller rings every device of the contact. Answering means the callee device dials the caller on
-  the media ALPN; the first device whose token matches wins, and the rest get `Cancel(AnsweredElsewhere)`. A decline
+  `Decline { busy }`, `Hangup`, `Accepting` (appended). Sealed with Olm and sent **directly**, never through the outbox: a
+  late ring is worthless. Only an **offer** a device cannot take directly is also posted once to that device's mailbox,
+  with an "Incoming call" push alert for a phone, and the caller **keeps ringing**: a phone in the background is woken,
+  fetches the offer and can still answer. A **cancel** a device cannot take directly follows it to the mailbox (no
+  alert). An offer older than the ring timeout is ignored, and a callee's ring timeout counts from the offer's
+  `sent_at_ms` (capped at now), so a late-fetched offer stops ringing with the caller. Only contacts may signal, never our own devices.
+- **Ringing:** the caller rings every device of the contact. Answering means the callee device sends `Accepting`
+  and dials the caller on the media ALPN, retrying within the connect timeout (a phone that just woke needs its relay
+  back first). A caller whose ring timeout passes while a device is accepting waits one more connect timeout for it
+  (then `Failed`). Resuming the app has iroh re-check the network and drops cached connections. The first device whose
+  token matches wins, and the rest get `Cancel(AnsweredElsewhere)`. A decline
   from any device ends the call (`DeclinedElsewhere` to the rest). A device already in a call answers `Decline { busy }`.
   Offers that cannot be delivered count the device as gone, and when all are gone the result is "no answer". Devices
   without audio (browser) acknowledge but never ring. This deviates from the issue: the caller tells the other callee

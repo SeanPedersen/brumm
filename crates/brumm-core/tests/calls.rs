@@ -150,6 +150,42 @@ async fn an_offline_callee_can_still_answer_from_its_mailbox() {
     alice.call_changed(active).await;
 }
 
+/// A callee that fetches the offer late rings only until the caller gives up, never a full
+/// ring of its own: accepting then would only meet a caller that is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_callee_stops_ringing_with_the_caller() {
+    /// Past the direct offer's connect timeout, so the offer waits in the mailbox.
+    const LATE_BY: Duration = Duration::from_secs(7);
+    /// The callee's ring grace on top of the caller's ring (`CALLEE_RING_GRACE`).
+    const CALLEE_GRACE: Duration = Duration::from_secs(5);
+    let timing = CallTiming {
+        ring: Duration::from_secs(12),
+        ..TEST_CALL_TIMING
+    };
+    let (_relay, relays) = local_relay().await;
+    let mut alice = TestNode::spawn_calling_with("call-late-alice", relays.clone(), timing);
+    let mut bob = TestNode::spawn_calling_with("call-late-bob", relays, timing);
+    alice.create_identity("Alice").await;
+    let bob_key = bob.create_identity("Bob").await;
+    alice.befriend(&mut bob).await;
+    let bob_offline = bob.stop().await;
+
+    let started = std::time::Instant::now();
+    alice.send(Command::StartCall { contact: bob_key });
+    alice.call_changed(ringing).await;
+    tokio::time::sleep(LATE_BY).await;
+    let mut bob = bob_offline.start();
+    bob.call_changed(ringing).await;
+    let end = alice.call_changed(|call| ended(call).is_some()).await;
+    assert_eq!(ended(&end), Some(Some(CallOutcome::NoAnswer)));
+    bob.call_changed(|call| ended(call).is_some()).await;
+    assert!(
+        started.elapsed() < timing.ring + CALLEE_GRACE,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn answering_on_one_device_stops_the_others() {
     let (mut alice, mut bob, bob_key) = friends().await;

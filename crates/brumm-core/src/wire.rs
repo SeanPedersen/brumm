@@ -257,6 +257,9 @@ pub enum CallSignal {
     Decline { call: CallId, busy: bool },
     /// Callee device → caller: it accepted but gave up before the media connection stood.
     Hangup { call: CallId },
+    /// Callee device → caller: it accepted and is dialling; keep the call open past the ring
+    /// timeout until it connects or gives up.
+    Accepting { call: CallId },
 }
 
 impl CallSignal {
@@ -265,7 +268,8 @@ impl CallSignal {
             CallSignal::Offer { call, .. }
             | CallSignal::Cancel { call, .. }
             | CallSignal::Decline { call, .. }
-            | CallSignal::Hangup { call } => *call,
+            | CallSignal::Hangup { call }
+            | CallSignal::Accepting { call } => *call,
         }
     }
 }

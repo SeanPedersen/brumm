@@ -5,6 +5,10 @@
 //! token wins; the others get `Cancel(AnsweredElsewhere)`. A decline from any device ends the
 //! call. Only the caller records the outcome (as a chat line under the call id), so each call
 //! leaves exactly one line on both sides.
+//!
+//! An accepting device first tells the caller (`Accepting`): a ring timeout then waits one
+//! connect window for it instead of ending a call that is about to connect. A callee rings
+//! from the offer's send time, so an offer fetched late stops ringing with the caller.
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +41,10 @@ pub enum Role {
         gone: Vec<DeviceKey>,
         /// A device gave up after accepting (the end is a failure, not "no answer").
         attempt_failed: bool,
+        /// Devices that accepted and are dialling.
+        accepting: Vec<DeviceKey>,
+        /// The ring timeout passed while a device was accepting: waiting for it to connect.
+        ring_over: bool,
     },
     Callee {
         caller_device: DeviceKey,
@@ -47,7 +55,8 @@ pub enum Role {
 pub enum Timer {
     /// Ringing too long.
     Ring,
-    /// Callee: the media connection did not stand in time.
+    /// The media connection did not stand in time (callee: after accepting; caller: after
+    /// the ring timeout passed while a device was accepting).
     Connect,
 }
 
@@ -75,7 +84,8 @@ pub struct Call {
     pub peer: UserKey,
     pub role: Role,
     pub phase: Phase,
-    /// When ringing started (the chat line's time).
+    /// When ringing started: the chat line's time, and what the ring timeout counts from
+    /// (a callee: the offer's send time, never in our future).
     pub started_ms: u64,
     pub muted: bool,
 }
@@ -109,6 +119,8 @@ impl Call {
                 devices,
                 gone: Vec::new(),
                 attempt_failed: false,
+                accepting: Vec::new(),
+                ring_over: false,
             },
             phase: Phase::Ringing,
             started_ms: now_ms,
@@ -122,6 +134,7 @@ impl Call {
         token: CallToken,
         peer: UserKey,
         caller_device: DeviceKey,
+        sent_at_ms: u64,
         now_ms: u64,
     ) -> (Self, Vec<Effect>) {
         let call = Self {
@@ -130,7 +143,7 @@ impl Call {
             peer,
             role: Role::Callee { caller_device },
             phase: Phase::Ringing,
-            started_ms: now_ms,
+            started_ms: sent_at_ms.min(now_ms),
             muted: false,
         };
         (call, vec![Effect::Start(Timer::Ring)])
@@ -154,6 +167,10 @@ impl Call {
         }
         self.phase = Phase::Connecting;
         vec![
+            Effect::Signal {
+                device: caller_device,
+                signal: CallSignal::Accepting { call: self.id },
+            },
             Effect::Dial {
                 device: caller_device,
             },
@@ -259,6 +276,21 @@ impl Call {
                 *attempt_failed = true;
                 return self.device_gone(from);
             }
+            (
+                Role::Caller {
+                    devices,
+                    gone,
+                    accepting,
+                    ..
+                },
+                CallSignal::Accepting { .. },
+            ) if self.phase == Phase::Ringing
+                && devices.contains(&from)
+                && !gone.contains(&from)
+                && !accepting.contains(&from) =>
+            {
+                accepting.push(from);
+            }
             (Role::Callee { caller_device }, CallSignal::Cancel { reason, .. })
                 if *caller_device == from =>
             {
@@ -287,6 +319,8 @@ impl Call {
             devices,
             gone,
             attempt_failed,
+            accepting,
+            ring_over,
         } = &mut self.role
         else {
             return effects;
@@ -295,12 +329,19 @@ impl Call {
             return effects;
         }
         gone.push(device);
-        if devices.iter().all(|device| gone.contains(device)) {
-            let outcome = if *attempt_failed {
-                CallOutcome::Failed
-            } else {
-                CallOutcome::NoAnswer
-            };
+        accepting.retain(|accepted| *accepted != device);
+        let all_gone = devices.iter().all(|device| gone.contains(device));
+        // Past the ring timeout only accepting devices were waited for.
+        let nobody_left = *ring_over && accepting.is_empty();
+        let outcome = if *attempt_failed {
+            CallOutcome::Failed
+        } else {
+            CallOutcome::NoAnswer
+        };
+        if all_gone {
+            self.end(Some(outcome), &mut effects);
+        } else if nobody_left {
+            self.cancel_others(None, CancelReason::Cancelled, &mut effects);
             self.end(Some(outcome), &mut effects);
         }
         effects
@@ -327,10 +368,26 @@ impl Call {
 
     pub fn timer(&mut self, timer: Timer) -> Vec<Effect> {
         let mut effects = Vec::new();
-        match (timer, self.phase, &self.role) {
+        match (timer, self.phase, &mut self.role) {
+            (
+                Timer::Ring,
+                Phase::Ringing,
+                Role::Caller {
+                    accepting,
+                    ring_over,
+                    ..
+                },
+            ) if !accepting.is_empty() => {
+                *ring_over = true;
+                effects.push(Effect::Start(Timer::Connect));
+            }
             (Timer::Ring, Phase::Ringing, Role::Caller { .. }) => {
                 self.cancel_others(None, CancelReason::Cancelled, &mut effects);
                 self.end(Some(CallOutcome::NoAnswer), &mut effects);
+            }
+            (Timer::Connect, Phase::Ringing, Role::Caller { ring_over: true, .. }) => {
+                self.cancel_others(None, CancelReason::Cancelled, &mut effects);
+                self.end(Some(CallOutcome::Failed), &mut effects);
             }
             (Timer::Ring, Phase::Ringing, Role::Callee { .. }) => {
                 self.end(Some(CallOutcome::NoAnswer), &mut effects);
@@ -402,7 +459,7 @@ mod tests {
     }
 
     fn ringing_in() -> Call {
-        Call::incoming(ID, TOKEN, PEER, CALLER_DEVICE, 1_000).0
+        Call::incoming(ID, TOKEN, PEER, CALLER_DEVICE, 1_000, 1_000).0
     }
 
     fn cancel(device: DeviceKey, reason: CancelReason) -> Effect {
@@ -410,6 +467,74 @@ mod tests {
             device,
             signal: CallSignal::Cancel { call: ID, reason },
         }
+    }
+
+    fn accepting() -> Effect {
+        Effect::Signal {
+            device: CALLER_DEVICE,
+            signal: CallSignal::Accepting { call: ID },
+        }
+    }
+
+    #[test]
+    fn a_callee_rings_from_the_offer_time_never_from_the_future() {
+        let late = Call::incoming(ID, TOKEN, PEER, CALLER_DEVICE, 1_000, 40_000).0;
+        assert_eq!(late.started_ms, 1_000);
+        let skewed = Call::incoming(ID, TOKEN, PEER, CALLER_DEVICE, 9_000, 5_000).0;
+        assert_eq!(skewed.started_ms, 5_000);
+    }
+
+    #[test]
+    fn the_ring_timeout_waits_for_an_accepting_device() {
+        let mut call = ringing_out();
+        assert!(
+            call.signal(PHONE, &CallSignal::Accepting { call: ID })
+                .is_empty()
+        );
+        assert_eq!(call.timer(Timer::Ring), vec![Effect::Start(Timer::Connect)]);
+        assert_eq!(call.phase, Phase::Ringing);
+        let effects = call.answered(PHONE, 2_000).expect("may still answer");
+        assert_eq!(
+            effects,
+            vec![cancel(LAPTOP, CancelReason::AnsweredElsewhere)]
+        );
+        assert!(call.timer(Timer::Connect).is_empty());
+    }
+
+    #[test]
+    fn an_accepting_device_that_never_connects_fails_the_call() {
+        let mut call = ringing_out();
+        call.signal(PHONE, &CallSignal::Accepting { call: ID });
+        call.timer(Timer::Ring);
+        assert_eq!(
+            call.timer(Timer::Connect),
+            vec![
+                cancel(PHONE, CancelReason::Cancelled),
+                cancel(LAPTOP, CancelReason::Cancelled),
+                Effect::Record(CallOutcome::Failed)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_accepting_device_giving_up_after_the_ring_timeout_ends_the_call() {
+        let mut call = ringing_out();
+        call.signal(PHONE, &CallSignal::Accepting { call: ID });
+        call.timer(Timer::Ring);
+        assert_eq!(
+            call.signal(PHONE, &CallSignal::Hangup { call: ID }),
+            vec![
+                cancel(LAPTOP, CancelReason::Cancelled),
+                Effect::Record(CallOutcome::Failed)
+            ]
+        );
+    }
+
+    #[test]
+    fn strangers_cannot_claim_to_accept() {
+        let mut call = ringing_out();
+        call.signal(CALLER_DEVICE, &CallSignal::Accepting { call: ID });
+        assert!(call.timer(Timer::Ring).contains(&Effect::Record(CallOutcome::NoAnswer)));
     }
 
     #[test]
@@ -529,6 +654,7 @@ mod tests {
         assert_eq!(
             call.accept(),
             vec![
+                accepting(),
                 Effect::Dial {
                     device: CALLER_DEVICE
                 },

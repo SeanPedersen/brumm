@@ -25,6 +25,9 @@ use crate::{
 const GOSSIP_FRAMING_BYTES: usize = 1024;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Pause between connect attempts of a call dial. A phone that just woke may fail fast until
+/// its relay connection and the caller's address are back.
+const DIAL_RETRY_PAUSE: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Throughput assumed on top of [`REQUEST_TIMEOUT`] for large frames. A browser always goes
 /// through an iroh relay, where a 10 MiB file needs far longer than 10 s.
@@ -250,14 +253,35 @@ impl Transport {
         exchange(&connection, &payload).await
     }
 
-    /// Opens the media connection of a call we answered: dials the caller's device and presents
-    /// the call token. Fails unless the caller takes it.
-    pub async fn dial_call(&self, device: EndpointId, hello: &MediaHello) -> Result<Connection> {
+    /// Opens the media connection of a call we answered: dials the caller's device (again and
+    /// again within `budget`) and presents the call token. Fails unless the caller takes it.
+    pub async fn dial_call(
+        &self,
+        device: EndpointId,
+        hello: &MediaHello,
+        budget: Duration,
+    ) -> Result<Connection> {
+        time::timeout(budget, self.dial_call_until_answered(device, hello))
+            .await
+            .context("the caller could not be reached in time")?
+    }
+
+    async fn dial_call_until_answered(
+        &self,
+        device: EndpointId,
+        hello: &MediaHello,
+    ) -> Result<Connection> {
         let bound = self.bound().await?;
-        let connection =
-            time::timeout(CONNECT_TIMEOUT, bound.endpoint().connect(device, CALL_ALPN))
-                .await
-                .context("connect timed out")??;
+        let connection = loop {
+            match time::timeout(CONNECT_TIMEOUT, bound.endpoint().connect(device, CALL_ALPN)).await
+            {
+                Ok(Ok(connection)) => break connection,
+                Ok(Err(err)) => tracing::debug!(%device, ?err, "call dial failed, retrying"),
+                Err(_) => tracing::debug!(%device, "call dial timed out, retrying"),
+            }
+            time::sleep(DIAL_RETRY_PAUSE).await;
+        };
+        // No retry from here: a caller that refused (or took another device) stays refused.
         let handshake = async {
             let (mut send, mut recv) = connection.open_bi().await?;
             send.write_all(&wire::encode(hello)).await?;
@@ -272,6 +296,16 @@ impl Transport {
             "the caller refused the connection"
         );
         Ok(connection)
+    }
+
+    /// The network may have changed (the app was suspended): drops cached connections, which
+    /// may be dead, and has iroh re-check its paths and relay. A no-op before binding.
+    pub async fn network_change(&self) {
+        let Some(Ok(bound)) = self.bound.get() else {
+            return;
+        };
+        bound.connections.lock().expect("lock poisoned").clear();
+        bound.endpoint().network_change().await;
     }
 
     /// The gossip instance on our endpoint (waits for the endpoint).

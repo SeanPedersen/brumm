@@ -1,7 +1,8 @@
 //! Voice call glue (SPEC.md §16): runs the pure [`Call`] state machine against the network.
 //! Signals go out sealed and directly (no outbox: a late ring is worthless). Only an offer a
 //! device cannot take directly also goes to its mailbox, with an "Incoming call" push alert, and
-//! the call keeps ringing: a phone in the background is woken and can still answer. The
+//! the call keeps ringing: a phone in the background is woken and can still answer. A cancel
+//! that misses a device follows it there, so a phone fetching both stops ringing. The
 //! answering device's media connection arrives through the transport's call ALPN, timers come
 //! back as `Outcome`s, and the media loop runs in its own task ([`media`]). One call at a time.
 
@@ -52,6 +53,10 @@ impl Default for CallTiming {
 /// A callee stops ringing this long after the caller should have given up (whose cancel
 /// normally arrives first).
 const CALLEE_RING_GRACE: Duration = Duration::from_secs(5);
+
+/// The callee's dial gives up this long before its connect timer, so the timer never races a
+/// connection that just stood.
+const DIAL_MARGIN: Duration = Duration::from_secs(1);
 
 pub(super) struct ActiveCall {
     call: Call,
@@ -192,7 +197,7 @@ impl Node {
             }
             None => {}
         }
-        let (call, effects) = Call::incoming(id, token, owner, device, now);
+        let (call, effects) = Call::incoming(id, token, owner, device, sent_at_ms, now);
         self.call = Some(ActiveCall::new(call));
         self.run_call(effects)?;
         Ok(true)
@@ -281,18 +286,26 @@ impl Node {
             }
             other => tracing::debug!(%device, ?other, "call signal not delivered"),
         }
-        if !matches!(signal, CallSignal::Offer { .. }) {
-            return Ok(());
+        match &signal {
+            CallSignal::Offer { .. } => {
+                if self.call_mut(&signal.call()).is_some()
+                    && self.mailbox_call_signal(device, &signal)?
+                {
+                    return Ok(());
+                }
+                self.call_device_unreachable(device, &signal.call())
+            }
+            CallSignal::Cancel { .. } => {
+                self.mailbox_call_signal(device, &signal)?;
+                Ok(())
+            }
+            _ => Ok(()),
         }
-        if self.call_mut(&signal.call()).is_some() && self.ring_by_mailbox(device, &signal)? {
-            return Ok(());
-        }
-        self.call_device_unreachable(device, &signal.call())
     }
 
-    /// Posts an offer `device` could not take directly to its mailbox, with a push alert for
-    /// a phone. `false` without a mailbox to post to.
-    fn ring_by_mailbox(&mut self, device: EndpointId, offer: &CallSignal) -> Result<bool> {
+    /// Posts a signal `device` could not take directly to its mailbox; an offer also gets a
+    /// push alert for a phone and reports back. `false` without a mailbox to post to.
+    fn mailbox_call_signal(&mut self, device: EndpointId, signal: &CallSignal) -> Result<bool> {
         let Some(entry) = self.store.device_entry(&device)? else {
             return Ok(false);
         };
@@ -301,11 +314,10 @@ impl Node {
             return Ok(false);
         };
         let from = me.device_id;
-        let call = offer.call();
+        let call = signal.call();
+        let is_offer = matches!(signal, CallSignal::Offer { .. });
         #[cfg(not(target_family = "wasm"))]
-        let alert = entry
-            .label
-            .eq_ignore_ascii_case("ios")
+        let alert = (is_offer && entry.label.eq_ignore_ascii_case("ios"))
             .then(|| {
                 self.call_alert(&entry.mailbox.inbox_key, &call)
                     .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))
@@ -313,17 +325,21 @@ impl Node {
                     .flatten()
             })
             .flatten();
-        let sealed = self.seal_once(&entry, Payload::Call(offer.clone()))?;
+        let sealed = self.seal_once(&entry, Payload::Call(signal.clone()))?;
         let outcomes = self.outcomes_tx.clone();
         task::spawn(async move {
             let result = mailbox.post(&entry.mailbox, from, sealed).await;
             #[cfg(not(target_family = "wasm"))]
             let alert = alert.filter(|_| result.is_ok());
-            let _ = outcomes.send(Outcome::CallOfferPosted {
-                device,
-                call,
-                result,
-            });
+            if is_offer {
+                let _ = outcomes.send(Outcome::CallOfferPosted {
+                    device,
+                    call,
+                    result,
+                });
+            } else if let Err(err) = result {
+                tracing::debug!(%device, ?err, "call signal not mailboxed");
+            }
             #[cfg(not(target_family = "wasm"))]
             if let Some((gateway, event)) = alert {
                 super::push::request(gateway, event, "request a call alert").await;
@@ -448,8 +464,9 @@ impl Node {
         let device = EndpointId::from_bytes(&device)?;
         let transport = self.me()?.transport.clone();
         let outcomes = self.outcomes_tx.clone();
+        let budget = self.call_timing.connect.saturating_sub(DIAL_MARGIN);
         task::spawn(async move {
-            let result = transport.dial_call(device, &hello).await;
+            let result = transport.dial_call(device, &hello, budget).await;
             let _ = outcomes.send(Outcome::CallDialed {
                 call: hello.call,
                 result,
@@ -477,9 +494,12 @@ impl Node {
 
     fn start_call_timer(&self, id: CallId, timer: Timer) {
         let Some(active) = &self.call else { return };
+        let ring_left = |span| time_left(active.call.started_ms, now_ms(), span);
         let delay = match (timer, &active.call.role) {
-            (Timer::Ring, Role::Caller { .. }) => self.call_timing.ring,
-            (Timer::Ring, Role::Callee { .. }) => self.call_timing.ring + CALLEE_RING_GRACE,
+            (Timer::Ring, Role::Caller { .. }) => ring_left(self.call_timing.ring),
+            (Timer::Ring, Role::Callee { .. }) => {
+                ring_left(self.call_timing.ring + CALLEE_RING_GRACE)
+            }
             (Timer::Connect, _) => self.call_timing.connect,
         };
         let outcomes = self.outcomes_tx.clone();
@@ -504,5 +524,24 @@ impl Node {
             return Ok(());
         }
         self.send_chat_message(conversation, message)
+    }
+}
+
+/// What is left of `span` counted from `since_ms`.
+fn time_left(since_ms: u64, now_ms: u64, span: Duration) -> Duration {
+    span.saturating_sub(Duration::from_millis(now_ms.saturating_sub(since_ms)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPAN: Duration = Duration::from_secs(65);
+
+    #[test]
+    fn a_late_offer_rings_only_for_what_is_left() {
+        assert_eq!(time_left(1_000, 1_000, SPAN), SPAN);
+        assert_eq!(time_left(1_000, 41_000, SPAN), Duration::from_secs(25));
+        assert_eq!(time_left(1_000, 100_000, SPAN), Duration::ZERO);
     }
 }

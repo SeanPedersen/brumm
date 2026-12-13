@@ -470,11 +470,14 @@ impl Node {
     }
 
     /// [`Command::Resume`]: reconnects the mailbox to fetch letters missed while the app was
-    /// suspended, and retries the outbox right away instead of at the next tick.
+    /// suspended, has iroh re-check the network (its sockets may have died meanwhile), and
+    /// retries the outbox right away instead of at the next tick.
     fn resume(&mut self) -> Result<()> {
         let Some(me) = self.me.as_ref() else {
             return Ok(());
         };
+        let transport = me.transport.clone();
+        task::spawn(async move { transport.network_change().await });
         if let Some(mailbox) = me.mailbox.clone() {
             let since = self.store.mailbox_since()?;
             task::spawn(async move {
