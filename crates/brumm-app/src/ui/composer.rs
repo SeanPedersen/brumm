@@ -165,6 +165,8 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
         ui.spacing_mut().item_spacing.x = ATTACH_GAP;
         if !recording {
             let attach = attach_button(ui);
+            #[cfg(test)]
+            tests::ATTACH_RECT.with(|cell| cell.set(Some(attach.rect)));
             if !can_share_contact {
                 if attach.clicked() {
                     dialogs.pick_attachment(ui.ctx(), conversation);
@@ -491,6 +493,104 @@ mod tests {
         assert!(!is_sendable(0));
         assert!(is_sendable(MAX_TEXT_BYTES));
         assert!(!is_sendable(MAX_TEXT_BYTES + 1));
+    }
+
+    thread_local! {
+        pub(super) static ATTACH_RECT: std::cell::Cell<Option<egui::Rect>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    const PHONE: egui::Vec2 = egui::vec2(360.0, 740.0);
+
+    /// Taps the attach button of a 1:1 chat's composer on a phone, like iOS reports a tap
+    /// (touch, then press and release), and returns where "Contact…" is drawn, if it is.
+    fn contact_entry_after_tap() -> Option<egui::Rect> {
+        let ctx = egui::Context::default();
+        crate::ui::theme::apply(&ctx);
+        let dialogs = FileDialogs::default();
+        let mut draft = String::new();
+        let mut editing = None;
+        let mut replying = None;
+        let mut entry = None;
+        for frame in 0..6 {
+            let tap = ATTACH_RECT.with(std::cell::Cell::get).map(|rect| rect.center());
+            let events = match (frame, tap) {
+                (2, Some(pos)) => vec![
+                    egui::Event::Touch {
+                        device_id: egui::TouchDeviceId(0),
+                        id: egui::TouchId(0),
+                        phase: egui::TouchPhase::Start,
+                        pos,
+                        force: None,
+                    },
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ],
+                (3, Some(pos)) => vec![
+                    egui::Event::Touch {
+                        device_id: egui::TouchDeviceId(0),
+                        id: egui::TouchId(0),
+                        phase: egui::TouchPhase::End,
+                        pos,
+                        force: None,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    },
+                    egui::Event::PointerGone,
+                ],
+                _ => Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, PHONE)),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut commands = Vec::new();
+                egui::Panel::bottom("composer").show(ui, |ui| {
+                    let composer = Composer {
+                        conversation: ConversationId::Direct([1; 32]),
+                        draft: &mut draft,
+                        dialogs: &dialogs,
+                        grab_focus: false,
+                        editing: &mut editing,
+                        replying: &mut replying,
+                        last_own_text: None,
+                        voice: None,
+                        call_active: false,
+                        can_share_contact: true,
+                    };
+                    show(ui, composer, &mut commands);
+                });
+            });
+            output.textures_delta.clear();
+            entry = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().contains("Contact…") => {
+                    Some(text.visual_bounding_rect().intersect(clipped.clip_rect))
+                }
+                _ => None,
+            });
+        }
+        entry
+    }
+
+    #[test]
+    fn a_tap_on_attach_shows_the_contact_entry_on_screen() {
+        let entry = contact_entry_after_tap().expect("the attach menu did not open");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, PHONE);
+        assert!(
+            entry.is_positive() && screen.contains_rect(entry),
+            "Contact… drawn at {entry:?}, outside the {PHONE:?} screen"
+        );
     }
 
     /// Height of the composer after a few frames for the given draft.

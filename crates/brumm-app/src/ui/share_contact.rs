@@ -55,7 +55,7 @@ pub fn show(
                 ui.label("No other contacts to share yet.");
                 return;
             }
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            theme::dialog_scroll(ui.ctx()).show(ui, |ui| {
                 let size = egui::vec2(ui.available_width(), theme::TOUCH_BUTTON_HEIGHT);
                 for contact in candidates {
                     if ui

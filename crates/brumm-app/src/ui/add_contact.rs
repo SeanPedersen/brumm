@@ -52,7 +52,7 @@ pub fn show(
     theme::dialog("Add contact", ui.ctx(), WINDOW_WIDTH)
         .open(&mut open)
         .show(ui.ctx(), |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            theme::dialog_scroll(ui.ctx()).show(ui, |ui| {
                 paste_section(ui, state, view, commands);
                 ui.separator();
                 share_section(ui, state, view, commands);
@@ -177,6 +177,50 @@ mod tests {
     use super::*;
 
     const PHONE: egui::Vec2 = egui::vec2(360.0, 740.0);
+
+    /// An iPhone screen inside its safe area, in points.
+    const IPHONE: egui::Vec2 = egui::vec2(393.0, 759.0);
+    /// About the length of a real https invite link.
+    const LINK_CHARS: usize = 560;
+
+    /// On a phone the whole window fits without scrolling: its last button is not clipped.
+    #[test]
+    fn fits_an_iphone_without_scrolling() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut state = AppState {
+            invite_link: Some(format!(
+                "https://chat.example.org/invite#{}",
+                "a".repeat(LINK_CHARS)
+            )),
+            ..Default::default()
+        };
+        let mut view = AddContactView {
+            open: true,
+            ..Default::default()
+        };
+        let mut commands = Vec::new();
+        let mut last_button = None;
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, IPHONE)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, &mut state, &mut view, &mut commands));
+            output.textures_delta.clear();
+            last_button = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "New link" => {
+                        Some((text.visual_bounding_rect(), clipped.clip_rect))
+                    }
+                    _ => None,
+                });
+        }
+        let (rect, clip) = last_button.expect("\"New link\" is drawn");
+        assert!(clip.contains_rect(rect), "{rect:?} is cut off by {clip:?}");
+    }
 
     #[test]
     fn creates_an_invite_once_when_opened() {

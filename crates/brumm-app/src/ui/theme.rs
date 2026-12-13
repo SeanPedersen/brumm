@@ -123,6 +123,8 @@ pub fn danger_button(label: impl Into<String>) -> egui::Button<'static> {
 
 /// Gap between a dialog and the screen edges on a narrow screen.
 const DIALOG_SCREEN_MARGIN: f32 = 8.0;
+/// A dialog's title bar and frame, above and below its scrolled body.
+const DIALOG_CHROME_HEIGHT: f32 = 48.0;
 /// Height of a full-width primary button, comfortable for a finger.
 pub const TOUCH_BUTTON_HEIGHT: f32 = 44.0;
 
@@ -143,6 +145,18 @@ pub fn modal_width(ctx: &egui::Context, width: f32) -> f32 {
     let style = ctx.global_style();
     let frame = style.spacing.menu_margin.sum().x + style.visuals.window_stroke.width * 2.0;
     (fitted_width(ctx, width + frame) - frame).max(1.0)
+}
+
+/// A dialog body that scrolls only when the screen is too short for it. A plain scroll area
+/// stops at egui's default window height, which scrolls a phone dialog that would fit.
+pub fn dialog_scroll(ctx: &egui::Context) -> egui::ScrollArea {
+    let max_height =
+        ctx.content_rect().height() - DIALOG_SCREEN_MARGIN * 2.0 - DIALOG_CHROME_HEIGHT;
+    let max_height = max_height.max(DIALOG_CHROME_HEIGHT);
+    // The minimum lets the body grow past the window's default height, up to its content.
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .min_scrolled_height(max_height)
 }
 
 /// A dialog window that fits the screen: `width` on desktop, the screen width (minus a margin)

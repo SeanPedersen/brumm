@@ -30,7 +30,7 @@ pub fn show(
     theme::dialog("Your devices", ui.ctx(), WINDOW_WIDTH)
         .open(&mut open)
         .show(ui.ctx(), |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            theme::dialog_scroll(ui.ctx()).show(ui, |ui| {
                 device_list(ui, state, view, commands);
                 ui.separator();
                 link_section(ui, view, commands);
