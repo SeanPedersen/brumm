@@ -282,3 +282,34 @@ pub fn clock(painter: &Painter, rect: Rect, color: Color32) {
     canvas.polyline(&face);
     canvas.polyline(&[Pos2::new(12.0, 6.0), GRID_CENTER, Pos2::new(16.0, 14.5)]);
 }
+
+/// SVG assets for symbols no bundled font has (the system fonts differ per platform, iOS has none
+/// loaded). Rendered by `egui_extras`' SVG loader and tinted with the caller's color.
+pub mod svg {
+    use egui::{Button, Color32, Image, ImageSource, Vec2, include_image};
+
+    /// Three bars: the main menu.
+    pub const MENU: ImageSource<'static> = include_image!("../../assets/icons/menu.svg");
+    /// A cross: close or dismiss.
+    pub const CLOSE: ImageSource<'static> = include_image!("../../assets/icons/close.svg");
+    /// Check mark: a sent or delivered tick.
+    pub const CHECK: ImageSource<'static> = include_image!("../../assets/icons/check.svg");
+    /// Triangle with an exclamation mark: a failed delivery.
+    pub const WARNING: ImageSource<'static> = include_image!("../../assets/icons/warning.svg");
+    /// Three dots: a row's overflow menu.
+    pub const MORE: ImageSource<'static> = include_image!("../../assets/icons/more.svg");
+
+    /// Paints `source` into `rect`, tinted `color` (for custom-painted rows).
+    pub fn paint(ui: &egui::Ui, source: ImageSource<'static>, rect: egui::Rect, color: Color32) {
+        Image::new(source).tint(color).paint_at(ui, rect);
+    }
+
+    /// A button showing `source` at `size` points, tinted `color`.
+    pub fn button(source: ImageSource<'static>, size: f32, color: Color32) -> Button<'static> {
+        Button::image(
+            Image::new(source)
+                .fit_to_exact_size(Vec2::splat(size))
+                .tint(color),
+        )
+    }
+}

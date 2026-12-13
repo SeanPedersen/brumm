@@ -209,8 +209,22 @@ impl FileDialogs {
     }
 }
 
+/// No native file dialogs on iOS (spike): picking and saving report "cancelled".
+#[cfg(target_os = "ios")]
+mod native_dialog {
+    use std::path::PathBuf;
+
+    pub fn pick_file(_title: &str, _extensions: Option<&[&str]>) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn save_file(_title: &str, _file_name: String) -> Option<PathBuf> {
+        None
+    }
+}
+
 /// rfd's blocking dialogs, called on helper threads.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 mod native_dialog {
     use std::path::PathBuf;
 
@@ -297,17 +311,20 @@ pub fn attachment_from_dropped(name: String, bytes: &[u8]) -> Result<(String, Ve
 }
 
 /// What a Ctrl+V found on the clipboard that egui itself cannot see.
-#[cfg_attr(target_family = "wasm", allow(dead_code))]
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 pub enum ClipboardItem {
     File(PathBuf),
     /// Encoded image bytes (PNG).
     Image(Vec<u8>),
 }
 
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 #[cfg(not(target_family = "wasm"))]
 const URI_LIST_MIME: &str = "text/uri-list";
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 #[cfg(not(target_family = "wasm"))]
 const PNG_MIME: &str = "image/png";
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 const FILE_URI_PREFIX: &str = "file://";
 
 /// Files copied in a file manager or an image copied as PNG. On Wayland the compositor may offer no
@@ -317,7 +334,12 @@ pub fn clipboard_items() -> Vec<ClipboardItem> {
     Vec::new()
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(target_os = "ios")]
+pub fn clipboard_items() -> Vec<ClipboardItem> {
+    Vec::new()
+}
+
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 pub fn clipboard_items() -> Vec<ClipboardItem> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return wl_paste_items();
@@ -328,6 +350,7 @@ pub fn clipboard_items() -> Vec<ClipboardItem> {
     files.into_iter().map(ClipboardItem::File).collect()
 }
 
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 #[cfg(not(target_family = "wasm"))]
 fn wl_paste_items() -> Vec<ClipboardItem> {
     if let Some(list) = wl_paste(URI_LIST_MIME) {
@@ -346,6 +369,7 @@ fn wl_paste_items() -> Vec<ClipboardItem> {
         .collect()
 }
 
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 #[cfg(not(target_family = "wasm"))]
 fn wl_paste(mime: &str) -> Option<Vec<u8>> {
     let output = std::process::Command::new("wl-paste")
@@ -358,7 +382,7 @@ fn wl_paste(mime: &str) -> Option<Vec<u8>> {
 }
 
 /// `file:///a/b%20c.png` -> `/a/b c.png`; comments and other schemes yield `None`.
-#[cfg_attr(target_family = "wasm", allow(dead_code))]
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 fn path_from_uri(line: &str) -> Option<PathBuf> {
     let encoded = line.trim().strip_prefix(FILE_URI_PREFIX)?;
     let mut bytes = Vec::with_capacity(encoded.len());

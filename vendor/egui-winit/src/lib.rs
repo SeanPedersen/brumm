@@ -27,6 +27,7 @@ mod macos_scroll_momentum;
 pub mod clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 mod dropped_file;
+mod ios_open_url;
 mod safe_area;
 mod window_settings;
 
@@ -171,6 +172,10 @@ impl State {
         let clipboard = unsafe {
             clipboard::Clipboard::new(display_target.display_handle().ok().map(|h| h.as_raw()))
         };
+
+        // brumm patch: iOS keyboard avoidance (see safe_area.rs).
+        #[cfg(target_os = "ios")]
+        safe_area::observe_keyboard(egui_ctx.clone());
 
         let mut slf = Self {
             viewport_id,
@@ -321,6 +326,12 @@ impl State {
         profiling::function_scope!();
 
         self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
+        // brumm patch: the keyboard frame changes without any window event, so refresh the
+        // insets (which include the keyboard overlap) every frame.
+        #[cfg(target_os = "ios")]
+        {
+            self.egui_input.safe_area_insets = Some(safe_area::get_safe_area_insets());
+        }
 
         // On Windows, a minimized window will have 0 width and height.
         // See: https://github.com/rust-windowing/winit/issues/208
@@ -1522,6 +1533,11 @@ pub fn update_viewport_info(
 }
 
 fn open_url_in_browser(_url: &str) {
+    #[cfg(target_os = "ios")]
+    if ios_open_url::open_url(_url) {
+        return;
+    }
+
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
     if open_with_xdg_open(_url) {
         return;

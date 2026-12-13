@@ -9,6 +9,13 @@ repository.workspace = true
 name = "brumm"
 path = "src/main.rs"
 
+# iOS spike (#31, `ios-egui/`): the same UI as a staticlib hosted by a minimal Xcode app.
+# Empty on every other target (`#![cfg(target_os = "ios")]` in the root).
+[lib]
+name = "brumm_app"
+path = "src/ios.rs"
+crate-type = ["staticlib", "rlib"]
+
 [dependencies]
 brumm-core.workspace = true
 anyhow.workspace = true
@@ -18,7 +25,7 @@ qrcode.workspace = true
 jiff.workspace = true
 # Markdown in text messages; parsing only (no HTML renderer).
 pulldown-cmark = { version = "0.13.6", default-features = false }
-egui_extras = { version = "0.37.0", default-features = false, features = ["image"] }
+egui_extras = { version = "0.37.0", default-features = false, features = ["image", "svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Scaled IDCT (1/2, 1/4, 1/8) so a 4K photo never becomes a full-size bitmap.
 jpeg-decoder = { version = "0.3.2", default-features = false }
@@ -32,8 +39,12 @@ brumm-audio.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 directories.workspace = true
 tracing-subscriber = { workspace = true, features = ["default"] }
-# OpenGL instead of Vulkan/wgpu: much lower RSS and faster start (no GPU-driver
+# Daily rotating log file in the profile dir (`logging.rs`).
+tracing-appender = "0.2.5"
+
+# Desktop: OpenGL instead of Vulkan/wgpu: much lower RSS and faster start (no GPU-driver
 # compiler libraries loaded). Everything we use is in these features.
+[target.'cfg(all(not(target_family = "wasm"), not(target_os = "ios")))'.dependencies]
 eframe = { workspace = true, default-features = false, features = [
     "accesskit",
     "clipboard",
@@ -46,8 +57,15 @@ eframe = { workspace = true, default-features = false, features = [
 ] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-# Daily rotating log file in the profile dir (`logging.rs`).
-tracing-appender = "0.2.5"
+
+# iOS spike: Metal through wgpu (OpenGL ES is deprecated there). No file dialog, no clipboard files.
+[target.'cfg(target_os = "ios")'.dependencies]
+eframe = { workspace = true, default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "links",
+    "wgpu",
+] }
 
 # Browser build (#2): egui on a canvas; the core runs in the brumm-worker Web Worker.
 [target.'cfg(target_family = "wasm")'.dependencies]

@@ -271,6 +271,10 @@ impl<'app> WgpuWinitApp<'app> {
             profiling::scope!("set_window");
             pollster::block_on(painter.set_window(ViewportId::ROOT, Some(Arc::clone(&window))))?;
         }
+        // brumm patch: egui lays out in `screen_size_in_pixels` (the full screen on iOS, `outer_size`),
+        // but the surface is created from `inner_size` (without the safe area). A smaller surface
+        // is stretched over the view, so paint no longer matches hit-testing.
+        sync_surface_size(&mut painter, ViewportId::ROOT, &window);
 
         let wgpu_render_state = painter.render_state();
 
@@ -1000,7 +1004,11 @@ impl WgpuWinitRunning<'_> {
                 let physical_size = viewport_id
                     .and_then(|id| shared.viewports.get(&id))
                     .and_then(|viewport| viewport.window.as_ref())
-                    .map_or(*physical_size, |window| window.inner_size());
+                    .map_or(*physical_size, |window| {
+                        // brumm patch: same size egui lays out with (see `sync_surface_size`).
+                        let size = egui_winit::screen_size_in_pixels(window);
+                        winit::dpi::PhysicalSize::new(size.x as u32, size.y as u32)
+                    });
 
                 // Resize with 0 width and height is used by winit to signal a minimize event on Windows.
                 // See: https://github.com/rust-windowing/winit/issues/208
@@ -1457,5 +1465,17 @@ fn initialize_or_update_viewport<'a>(
 
             entry.into_mut()
         }
+    }
+}
+
+/// brumm patch: resizes the surface to the size egui lays out with (differs from `inner_size` on iOS).
+fn sync_surface_size(
+    painter: &mut egui_wgpu::winit::Painter,
+    viewport_id: ViewportId,
+    window: &winit::window::Window,
+) {
+    let size = egui_winit::screen_size_in_pixels(window);
+    if let (Some(width), Some(height)) = (NonZeroU32::new(size.x as u32), NonZeroU32::new(size.y as u32)) {
+        painter.on_window_resized(viewport_id, width, height);
     }
 }

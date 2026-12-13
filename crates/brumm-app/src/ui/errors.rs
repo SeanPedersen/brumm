@@ -2,6 +2,8 @@
 
 use crate::{state::AppState, ui::theme};
 
+const CLOSE_ICON_SIZE: f32 = 12.0;
+
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if state.errors.is_empty() {
         return;
@@ -12,7 +14,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .show(ui, |ui| {
             for (index, error) in state.errors.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("✕").clicked() {
+                    if ui
+                        .add(crate::ui::icons::svg::button(
+                            crate::ui::icons::svg::CLOSE,
+                            CLOSE_ICON_SIZE,
+                            crate::ui::theme::TEXT,
+                        ))
+                        .clicked()
+                    {
                         dismissed = Some(index);
                     }
                     ui.label(error);

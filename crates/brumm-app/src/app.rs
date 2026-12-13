@@ -111,9 +111,20 @@ impl eframe::App for BrummApp {
         }
     }
 
+    /// The safe-area strips on iOS are outside every panel; paint them like the panels.
+    #[cfg(target_os = "ios")]
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut commands: Vec<Command> = Vec::new();
         crate::touch::begin_frame(ui.ctx());
+        // iOS draws under the status bar and home indicator: lay the UI out inside the safe area.
+        #[cfg(target_os = "ios")]
+        let mut safe_ui = ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()));
+        #[cfg(target_os = "ios")]
+        let ui = &mut safe_ui;
         ui::errors::show(ui, &mut self.state);
         match self.state.phase() {
             Phase::Starting => ui::starting::show(ui, self.core.profile_in_use()),
@@ -159,8 +170,14 @@ impl eframe::App for BrummApp {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.window_size.flush();
+    }
+
+    /// wgpu builds have no GL context to hand over.
+    #[cfg(target_os = "ios")]
+    fn on_exit(&mut self) {
         self.window_size.flush();
     }
 }

@@ -107,6 +107,12 @@ impl Clipboard {
             };
         }
 
+        // brumm patch: iOS has no arboard; use UIPasteboard.general.
+        #[cfg(target_os = "ios")]
+        if let Some(text) = ios_pasteboard::get() {
+            return Some(text);
+        }
+
         Some(self.clipboard.clone())
     }
 
@@ -136,6 +142,10 @@ impl Clipboard {
             }
             return;
         }
+
+        // brumm patch: iOS has no arboard; use UIPasteboard.general.
+        #[cfg(target_os = "ios")]
+        ios_pasteboard::set(&text);
 
         self.clipboard = text;
     }
@@ -445,5 +455,33 @@ mod tests {
             &*image.bytes,
             &[255, 0, 0, 255, 255, 255, 255, 128, 0, 0, 0, 0]
         );
+    }
+}
+
+/// brumm patch: text clipboard on iOS through `UIPasteboard.general`. UIKit objects are main
+/// thread only; off the main thread the calls are skipped (and logged).
+#[cfg(target_os = "ios")]
+#[expect(unsafe_code)] // objc2-ui-kit marks the pasteboard string accessors `unsafe`.
+mod ios_pasteboard {
+    use objc2::MainThreadMarker;
+    use objc2_foundation::NSString;
+    use objc2_ui_kit::UIPasteboard;
+
+    pub fn set(text: &str) {
+        if MainThreadMarker::new().is_none() {
+            log::warn!("iOS copy skipped: not on the main thread");
+            return;
+        }
+        let pasteboard = UIPasteboard::generalPasteboard();
+        // SAFETY: on the main thread (checked above), which is what UIPasteboard requires.
+        unsafe { pasteboard.setString(Some(&NSString::from_str(text))) };
+    }
+
+    pub fn get() -> Option<String> {
+        MainThreadMarker::new()?;
+        let pasteboard = UIPasteboard::generalPasteboard();
+        // SAFETY: on the main thread (checked above).
+        let text = unsafe { pasteboard.string() }?;
+        Some(text.to_string())
     }
 }

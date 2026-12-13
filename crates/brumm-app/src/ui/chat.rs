@@ -25,7 +25,7 @@ use crate::{
         composer::{self, Composer},
         editing,
         files::{self, FileDialogs},
-        group_rows, retention, sync_hint, theme, time_fmt,
+        group_rows, icons, retention, sync_hint, theme, time_fmt,
         voice::VoiceUi,
     },
 };
@@ -38,6 +38,9 @@ const DAY_PILL_PADDING: Vec2 = egui::vec2(12.0, 4.0);
 const DAY_PILL_MARGIN: f32 = 10.0;
 /// Day pill plus the margins around it, until the row has been measured.
 const DAY_HEADER_ESTIMATE: f32 = DAY_PILL_MARGIN * 2.0 + 21.0;
+const VERIFIED_ICON_SIZE: f32 = 12.0;
+const VERIFIED_ICON_GAP: f32 = 3.0;
+const CLOSE_ICON_SIZE: f32 = 14.0;
 const COPY_SEPARATOR: &str = "\n";
 /// Laid out past the viewport so a small scroll does not pop bubbles in empty.
 const WINDOW_OVERSCAN: f32 = 400.0;
@@ -605,11 +608,20 @@ fn header(
                             .small()
                             .color(theme::MUTED_TEXT),
                     );
-                    ui.label(
-                        egui::RichText::new("✔ verified")
-                            .small()
-                            .color(theme::ACCENT_LIGHT),
-                    )
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = VERIFIED_ICON_GAP;
+                        ui.add(
+                            egui::Image::new(icons::svg::CHECK)
+                                .fit_to_exact_size(Vec2::splat(VERIFIED_ICON_SIZE))
+                                .tint(theme::ACCENT_LIGHT),
+                        );
+                        ui.label(
+                            egui::RichText::new("verified")
+                                .small()
+                                .color(theme::ACCENT_LIGHT),
+                        );
+                    })
+                    .response
                     .on_hover_text("You exchanged keys directly via invite");
                 });
             });
@@ -893,7 +905,10 @@ fn selection_bar(ui: &mut egui::Ui, chat: &mut ChatView, messages: &[MessageView
             ui.set_min_height(theme::TOP_BAR_HEIGHT - 16.0);
             ui.horizontal_centered(|ui| {
                 if ui
-                    .add(egui::Button::new("✕").fill(Color32::TRANSPARENT))
+                    .add(
+                        icons::svg::button(icons::svg::CLOSE, CLOSE_ICON_SIZE, theme::TEXT)
+                            .fill(Color32::TRANSPARENT),
+                    )
                     .on_hover_text("Cancel (Esc)")
                     .clicked()
                 {

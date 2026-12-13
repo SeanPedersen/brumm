@@ -28,7 +28,7 @@ const LABEL_FONT_SIZE: f32 = 14.0;
 const BLINK_PERIOD_S: f64 = 1.0;
 /// The label moves at this share of the pointer's slide.
 const LABEL_FOLLOW: f32 = 0.6;
-const CANCEL_LABEL: &str = "‹  Slide left to cancel";
+const CANCEL_LABEL: &str = "<  Slide left to cancel";
 const SENDING_LABEL: &str = "Sending…";
 const TENTHS_PER_SECOND: u128 = 10;
 const MS_PER_TENTH: u128 = 100;

@@ -10,6 +10,8 @@ const LINK_RETRY_AFTER_S: f64 = 62.0;
 const FORM_WIDTH: f32 = 380.0;
 /// Side padding of the form when the screen is narrower than it.
 const SCREEN_PADDING: f32 = 16.0;
+/// How long the copy button reads "Copied" after a tap (a touch tap leaves no hover state).
+const COPIED_FEEDBACK_S: f64 = 2.0;
 const QR_SIZE: f32 = 220.0;
 const TOP_SPACE: f32 = 48.0;
 const TOP_SPACE_NARROW: f32 = 20.0;
@@ -37,6 +39,8 @@ pub struct OnboardingView {
     linking_requested: bool,
     /// `ui.input().time` of the last `StartLinking`, to offer a retry if no ticket arrives.
     linking_since: f64,
+    /// `ui.input().time` of the last "Copy link" tap.
+    copied_at: Option<f64>,
     qr: QrCache,
 }
 
@@ -173,7 +177,7 @@ fn link_panel(
         view.linking_since = now;
         commands.push(Command::StartLinking);
     }
-    ui.label("On your other device, open “Devices” → “Link a new device” and paste this link (or scan the code with a phone, later).");
+    ui.label("On your other device, open “Devices” > “Link a new device” and paste this link (or scan the code with a phone, later).");
     ui.add_space(8.0);
     let Some(link) = link_ticket else {
         // The link needs our relay address; without it the other device cannot dial us.
@@ -199,8 +203,20 @@ fn link_panel(
         }
     });
     ui.add(egui::TextEdit::singleline(&mut link.to_owned()).desired_width(f32::INFINITY));
-    if ui.button("Copy link").clicked() {
+    let copied = view.copied_at.filter(|at| now - at < COPIED_FEEDBACK_S);
+    let resp = ui.button(if copied.is_some() {
+        "Copied"
+    } else {
+        "Copy link"
+    });
+    if resp.clicked() {
         ui.ctx().copy_text(link.to_owned());
+        view.copied_at = Some(now);
+    }
+    if copied.is_some() {
+        // Repaint to revert the label (the spinner below also keeps frames coming).
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(COPIED_FEEDBACK_S));
     }
     ui.horizontal_wrapped(|ui| {
         ui.spinner();

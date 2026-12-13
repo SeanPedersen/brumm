@@ -3,3 +3,6 @@
 
 # Host-specific deploy settings (see deploy/.env.example).
 /deploy/.env
+/ios-egui/BrummEgui.xcodeproj/
+/ios-egui/Generated/
+/ios-egui/Build/

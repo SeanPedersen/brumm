@@ -37,11 +37,15 @@ const CARD_NAME_FONT_SIZE: f32 = 15.0;
 const META_GAP: f32 = 10.0;
 /// Shown before the time of a message whose text was replaced.
 const EDITED_LABEL: &str = "edited";
+/// Shown after the time of a message that could not be delivered.
+const FAILED_LABEL: &str = "not delivered";
 /// Fraction of a tick's width by which the second "delivered" tick is shifted over the first.
 const DOUBLE_TICK_SHIFT: f32 = 0.45;
-/// The pending clock icon: edge length as a share of the meta font size, and the gap before it.
-const CLOCK_SIZE_RATIO: f32 = 0.95;
-const CLOCK_GAP: f32 = 4.0;
+/// The status icon after the time: edge length as a share of the meta font size, and the gap.
+const STATUS_ICON_SIZE_RATIO: f32 = 1.1;
+const STATUS_ICON_GAP: f32 = 3.0;
+/// Edge of the check mark in the selection circle.
+const CHECK_ICON_SIZE: f32 = 14.0;
 const BUBBLE_MAX_WIDTH_FRACTION: f32 = 0.85;
 const IMAGE_PADDING: f32 = 3.0;
 const IMAGE_MAX_SIZE: Vec2 = egui::vec2(files::IMAGE_BUBBLE_EDGE, files::IMAGE_BUBBLE_EDGE);
@@ -695,7 +699,7 @@ fn layout_body(ui: &egui::Ui, text: &str, links: &[TextLink], wrap: f32) -> Arc<
 
 fn link_hit(ui: &egui::Ui, galley: &Galley, origin: Pos2, links: &[TextLink]) -> PaintHit {
     let link = ui
-        .input(|input| input.pointer.latest_pos())
+        .input(|input| input.pointer.interact_pos())
         .and_then(|pointer| link_under(galley, origin, pointer, links))
         .map(|link| link.url.clone());
     PaintHit {
@@ -709,7 +713,7 @@ fn link_hit(ui: &egui::Ui, galley: &Galley, origin: Pos2, links: &[TextLink]) ->
 
 /// [`link_hit`] over every text of a markdown body.
 fn markdown_link_hit(ui: &egui::Ui, rendered: &markdown::Rendered, origin: Pos2) -> PaintHit {
-    let pointer = ui.input(|input| input.pointer.latest_pos());
+    let pointer = ui.input(|input| input.pointer.interact_pos());
     let link = pointer.and_then(|pointer| {
         rendered.texts.iter().find_map(|text| {
             link_under(&text.galley, origin + text.offset, pointer, &text.links)
@@ -906,11 +910,9 @@ fn paint_content(ui: &egui::Ui, bubble: Rect, content: Content, padding: Vec2) -
             let icon = Rect::from_min_size(origin, Vec2::splat(CARD_ICON_SIZE));
             ui.painter()
                 .circle_filled(icon.center(), CARD_ICON_SIZE / 2.0, theme::ACCENT);
-            ui.painter().text(
-                icon.center(),
-                Align2::CENTER_CENTER,
-                "🗎",
-                FontId::proportional(22.0),
+            icons::paperclip(
+                ui.painter(),
+                Rect::from_center_size(icon.center(), Vec2::splat(CARD_ICON_SIZE * 0.6)),
                 Color32::WHITE,
             );
             let text_left = icon.right() + CARD_GAP;
@@ -974,83 +976,84 @@ fn paint_meta(ui: &egui::Ui, bubble: Rect, meta: Meta, is_image: bool) {
     );
 }
 
-/// Time + status tick(s). A delivered message draws its second tick overlapping the first
-/// because a "✓✓" string is spaced too widely by the fallback font.
+/// Time + status icon. A delivered message draws two overlapping ticks. Icons (SVG, or the
+/// painted clock) instead of glyphs: iOS has no font with these symbols.
 struct Meta {
     text: Arc<Galley>,
-    second_tick: Option<(Arc<Galley>, f32)>,
-    /// Edge length of the clock icon drawn after the time while the message is pending.
-    clock: Option<f32>,
+    status: Option<StatusIcon>,
     size: Vec2,
 }
 
-impl Meta {
-    fn paint(self, ui: &egui::Ui, origin: Pos2, fallback_color: Color32) {
-        let painter = ui.painter();
-        if let Some((tick, shift)) = self.second_tick {
-            let tick_x = origin.x + self.text.size().x - tick.size().x + shift;
-            painter.galley(Pos2::new(tick_x, origin.y), tick, fallback_color);
+#[derive(Clone, Copy, PartialEq)]
+enum StatusIcon {
+    Pending,
+    Sent,
+    Delivered,
+    Failed,
+}
+
+impl StatusIcon {
+    fn of(message: &MessageView) -> Option<Self> {
+        if message.direction == Direction::Incoming {
+            return None;
         }
-        if let Some(edge) = self.clock {
+        Some(match message.status {
+            DeliveryStatus::Pending => Self::Pending,
+            DeliveryStatus::Sent => Self::Sent,
+            DeliveryStatus::Delivered => Self::Delivered,
+            DeliveryStatus::Failed => Self::Failed,
+        })
+    }
+
+    /// Width of the icon area after the time text, without the gap.
+    fn width(self) -> f32 {
+        let edge = META_FONT_SIZE * STATUS_ICON_SIZE_RATIO;
+        match self {
+            Self::Delivered => edge * (1.0 + DOUBLE_TICK_SHIFT),
+            _ => edge,
+        }
+    }
+}
+
+impl Meta {
+    fn paint(self, ui: &egui::Ui, origin: Pos2, color: Color32) {
+        if let Some(status) = self.status {
+            let edge = META_FONT_SIZE * STATUS_ICON_SIZE_RATIO;
             let top_left = Pos2::new(
-                origin.x + self.text.size().x + CLOCK_GAP,
+                origin.x + self.text.size().x + STATUS_ICON_GAP,
                 origin.y + (self.text.size().y - edge) / 2.0,
             );
             let rect = Rect::from_min_size(top_left, Vec2::splat(edge));
-            icons::clock(painter, rect, fallback_color);
+            match status {
+                StatusIcon::Pending => icons::clock(ui.painter(), rect, color),
+                StatusIcon::Sent => icons::svg::paint(ui, icons::svg::CHECK, rect, color),
+                StatusIcon::Delivered => {
+                    icons::svg::paint(ui, icons::svg::CHECK, rect, color);
+                    let shifted = rect.translate(Vec2::new(edge * DOUBLE_TICK_SHIFT, 0.0));
+                    icons::svg::paint(ui, icons::svg::CHECK, shifted, color);
+                }
+                StatusIcon::Failed => icons::svg::paint(ui, icons::svg::WARNING, rect, color),
+            }
         }
-        painter.galley(origin, self.text, fallback_color);
+        ui.painter().galley(origin, self.text, color);
     }
 }
 
 fn layout_meta(ui: &egui::Ui, message: &MessageView, color: Color32) -> Meta {
     let font = FontId::proportional(META_FONT_SIZE);
-    let text = ui
-        .painter()
-        .layout_no_wrap(meta_text(message), font.clone(), color);
-    let is_delivered =
-        message.direction == Direction::Outgoing && message.status == DeliveryStatus::Delivered;
-    if is_pending(message) {
-        let edge = META_FONT_SIZE * CLOCK_SIZE_RATIO;
-        let size = text.size() + egui::vec2(CLOCK_GAP + edge, 0.0);
-        return Meta {
-            text,
-            second_tick: None,
-            clock: Some(edge),
-            size,
-        };
-    }
-    if !is_delivered {
-        let size = text.size();
-        return Meta {
-            text,
-            second_tick: None,
-            clock: None,
-            size,
-        };
-    }
-    let tick = ui.painter().layout_no_wrap("✓".to_owned(), font, color);
-    let shift = tick.size().x * DOUBLE_TICK_SHIFT;
-    let size = text.size() + egui::vec2(shift, 0.0);
-    Meta {
-        text,
-        second_tick: Some((tick, shift)),
-        clock: None,
-        size,
-    }
+    let text = ui.painter().layout_no_wrap(meta_text(message), font, color);
+    let status = StatusIcon::of(message);
+    let icon_width = status.map_or(0.0, |status| STATUS_ICON_GAP + status.width());
+    let size = text.size() + egui::vec2(icon_width, 0.0);
+    Meta { text, status, size }
 }
 
 fn paint_check(ui: &egui::Ui, center: Pos2, selected: bool) {
     if selected {
         ui.painter()
             .circle_filled(center, CHECK_RADIUS, theme::ACCENT);
-        ui.painter().text(
-            center,
-            Align2::CENTER_CENTER,
-            "✓",
-            FontId::proportional(14.0),
-            Color32::WHITE,
-        );
+        let rect = Rect::from_center_size(center, Vec2::splat(CHECK_ICON_SIZE));
+        icons::check(ui.painter(), rect, Color32::WHITE);
     } else {
         ui.painter()
             .circle_stroke(center, CHECK_RADIUS, Stroke::new(1.5, theme::MUTED_TEXT));
@@ -1085,10 +1088,6 @@ fn bubble_radius(outgoing: bool, ends_group: bool) -> CornerRadius {
         radius.sw = theme::BUBBLE_TAIL_RADIUS;
     }
     radius
-}
-
-fn is_pending(message: &MessageView) -> bool {
-    message.direction == Direction::Outgoing && message.status == DeliveryStatus::Pending
 }
 
 const QUOTE_NAME_SIZE: f32 = 13.0;
@@ -1223,24 +1222,10 @@ fn meta_text(message: &MessageView) -> String {
     } else {
         time
     };
-    let marker = status_marker(message);
-    if marker.is_empty() {
-        time
+    if StatusIcon::of(message) == Some(StatusIcon::Failed) {
+        format!("{time} {FAILED_LABEL}")
     } else {
-        format!("{time} {marker}")
-    }
-}
-
-fn status_marker(message: &MessageView) -> &'static str {
-    if message.direction == Direction::Incoming {
-        return "";
-    }
-    match message.status {
-        // Drawn as an icon (`Meta::paint`), not as text.
-        DeliveryStatus::Pending => "",
-        DeliveryStatus::Sent => "✓",
-        DeliveryStatus::Delivered => "✓",
-        DeliveryStatus::Failed => "⚠ not delivered",
+        time
     }
 }
 

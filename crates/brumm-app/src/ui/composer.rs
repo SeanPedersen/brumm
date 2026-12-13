@@ -166,6 +166,7 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| match voice.filter(|_| shows_mic) {
                 Some(voice) => {
+                    ui.data_mut(|data| data.insert_temp(send_hit_id(input_id), None::<Rect>));
                     voice.mic_button(ui, conversation, call_active);
                     if recording {
                         voice.recording_strip(ui);
@@ -213,7 +214,7 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
             },
         });
         draft.clear();
-        ui.memory_mut(|memory| memory.request_focus(input_id));
+        keep_focus(ui.ctx(), input_id);
     }
     Output {
         had_focus,
@@ -274,6 +275,8 @@ fn pill(ui: &mut egui::Ui, input_id: egui::Id, draft: &mut String) {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                let tapping_send = tapping_send(ui.ctx(), input_id);
+                                let surrender = keep_focus_for_send_tap(ui.ctx(), tapping_send);
                                 let output = egui::TextEdit::multiline(draft)
                                     .id(input_id)
                                     .hint_text("Write a message…")
@@ -284,6 +287,7 @@ fn pill(ui: &mut egui::Ui, input_id: egui::Id, draft: &mut String) {
                                     )
                                     .desired_width(f32::INFINITY)
                                     .show(ui);
+                                restore_surrender_focus(ui.ctx(), surrender);
                                 touch::composer_input_at(ui.ctx(), output.response.rect);
                                 if output.response.has_focus() {
                                     let cursor = output
@@ -300,6 +304,65 @@ fn pill(ui: &mut egui::Ui, input_id: egui::Id, draft: &mut String) {
                 );
             });
         });
+}
+
+/// Gives the input focus after the send button or Enter acted on it. `request_focus` also
+/// interrupts IME composition, which makes the platform layer switch the IME off and on again; on
+/// iOS that hides and re-shows the keyboard. So on touch devices an input that still holds focus
+/// is left alone (see `keep_focus_for_send_tap`).
+fn keep_focus(ctx: &egui::Context, input_id: egui::Id) {
+    let focused = ctx.memory(|memory| memory.has_focus(input_id));
+    if focused && touch::is_touch_device(ctx) {
+        return;
+    }
+    ctx.memory_mut(|memory| memory.request_focus(input_id));
+}
+
+/// egui temp data: where the send button's hit area was drawn last frame (absent without one).
+fn send_hit_id(input_id: egui::Id) -> egui::Id {
+    input_id.with("send_hit")
+}
+
+/// Whether a click or press this frame lands on the send button. The button is laid out after the
+/// pill, so its rect from the previous frame is the one that applies to this frame's input.
+fn tapping_send(ctx: &egui::Context, input_id: egui::Id) -> bool {
+    let Some(hit) = ctx.data(|data| data.get_temp::<Option<Rect>>(send_hit_id(input_id)).flatten()) else {
+        return false;
+    };
+    ctx.input(|input| {
+        let pointer = &input.pointer;
+        (pointer.any_click() || pointer.any_pressed())
+            && pointer.interact_pos().is_some_and(|pos| hit.contains(pos))
+    })
+}
+
+/// egui withdraws focus from a text field during the very frame in which a click lands on another
+/// widget. A tap delivers press and release together, so the field would be unfocused for one frame
+/// (the send button asks for focus back only later in that frame): egui then reports no IME, the
+/// platform layer switches the IME off and on again, and on iOS the keyboard hides and re-shows.
+/// For a tap on the send button the field must keep focus throughout, so withdrawal is switched
+/// off for just that frame. Returns the previous setting for `restore_surrender_focus`.
+fn keep_focus_for_send_tap(
+    ctx: &egui::Context,
+    tapping_send: bool,
+) -> Option<egui::SurrenderFocusOn> {
+    tapping_send.then(|| {
+        ctx.options_mut(|options| {
+            std::mem::replace(
+                &mut options.input_options.surrender_focus_on,
+                egui::SurrenderFocusOn::Never,
+            )
+        })
+    })
+}
+
+fn restore_surrender_focus(
+    ctx: &egui::Context,
+    previous: Option<egui::SurrenderFocusOn>,
+) {
+    if let Some(previous) = previous {
+        ctx.options_mut(|options| options.input_options.surrender_focus_on = previous);
+    }
 }
 
 /// Marker in egui's temp data: the user chose "Paste" in the input's context menu.
@@ -350,8 +413,11 @@ fn is_sendable(trimmed_len: usize) -> bool {
 /// Reserves the send column right of the pill. Its hit area is only known once the pill (which
 /// grows with its lines) is laid out, see `send_button`.
 fn reserve_send_column(ui: &mut egui::Ui) -> Rect {
-    ui.allocate_exact_size(Vec2::new(SEND_COLUMN_WIDTH, PILL_MIN_HEIGHT), Sense::hover())
-        .0
+    ui.allocate_exact_size(
+        Vec2::new(SEND_COLUMN_WIDTH, PILL_MIN_HEIGHT),
+        Sense::hover(),
+    )
+    .0
 }
 
 /// Bare send icon (Telegram style), accent-colored once there is text to send. The click target is
@@ -368,11 +434,12 @@ fn send_button(
     let hit = Rect::from_x_y_ranges(column.min.x - ATTACH_GAP..=column.max.x, row.y_range());
     let response = ui.interact(hit, input_id.with("send"), Sense::click());
     touch::send_button_at(ui.ctx(), hit);
+    ui.data_mut(|data| data.insert_temp(send_hit_id(input_id), Some(hit)));
     // Pressing the button must not move keyboard focus to it (or the keyboard would close).
     // On touch devices the tap never reaches egui: a DOM overlay takes it (see `touch.rs`).
     let tapped = touch::take_send_tap();
     if response.is_pointer_button_down_on() || response.clicked() || tapped {
-        ui.memory_mut(|memory| memory.request_focus(input_id));
+        keep_focus(ui.ctx(), input_id);
     }
     let icon_color = match (active, response.hovered()) {
         (true, true) => theme::ACCENT_LIGHT,

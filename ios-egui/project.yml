@@ -1,0 +1,39 @@
+name: BrummEgui
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  BrummEgui:
+    type: application
+    platform: iOS
+    scheme:
+      testTargets: [BrummEguiUITests]
+    sources:
+      - Host
+    settings:
+      base:
+        PRODUCT_NAME: "Brumm egui"
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.seanpedersen.brumm.egui
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: F8G5J99DRV
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect directly to Brumm devices on your local network."
+        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Host/Brumm-Bridging-Header.h"
+        ARCHS: arm64
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/Generated/aarch64-apple-ios-sim"
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/Generated/aarch64-apple-ios"
+        OTHER_LDFLAGS: "-lbrumm_app -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -framework Metal -framework QuartzCore -framework UIKit -framework CoreGraphics -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework Foundation -lresolv -lc++"
+  BrummEguiUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [BrummEguiUITests]
+    dependencies:
+      - target: BrummEgui
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.seanpedersen.brumm.egui.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: BrummEgui

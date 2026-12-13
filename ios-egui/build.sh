@@ -1,0 +1,26 @@
+#!/bin/zsh
+# Builds the egui UI as an iOS staticlib and generates the Xcode project (spike for #31).
+# Usage: ios-egui/build.sh [simulator|device]   (then build the scheme in Xcode / xcodebuild)
+set -euo pipefail
+
+cd "${0:A:h}/.."
+profile=${BRUMM_PROFILE:-dev}
+case "${1:-simulator}" in
+    simulator) rust_target=aarch64-apple-ios-sim ;;
+    device) rust_target=aarch64-apple-ios ;;
+    *) print -u2 "Usage: ios-egui/build.sh [simulator|device]"; exit 2 ;;
+esac
+case $profile in
+    dev) cargo_flags=(); out=debug ;;
+    release) cargo_flags=(--release); out=release ;;
+    *) cargo_flags=(--profile "$profile"); out=$profile ;;
+esac
+
+# Opus is built with CMake; its CMakeLists predates CMake 4's minimum policy version.
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
+IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --locked -p brumm-app --lib --target "$rust_target" $cargo_flags
+cargo_dir=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+
+mkdir -p "ios-egui/Generated/$rust_target"
+cp -c "$cargo_dir/$rust_target/$out/libbrumm_app.a" "ios-egui/Generated/$rust_target/libbrumm_app.a"
+xcodegen generate --spec ios-egui/project.yml

@@ -13,12 +13,13 @@ use crate::{
     ui::{
         avatar,
         files::{AvatarTarget, FileDialogs},
-        new_group, theme,
+        icons, new_group, theme,
     },
 };
 
 const WINDOW_WIDTH: f32 = 380.0;
 const MEMBER_PAGE: u32 = 50;
+const MORE_ICON_SIZE: f32 = 16.0;
 const MEMBER_LIST_HEIGHT: f32 = 260.0;
 /// The next page is requested once the view is this many rows from the end of the loaded ones.
 const MEMBER_PREFETCH_ROWS: usize = 10;
@@ -294,7 +295,12 @@ fn member_row(
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button("⋯", |ui| {
+            egui::containers::menu::MenuButton::from_button(icons::svg::button(
+                icons::svg::MORE,
+                MORE_ICON_SIZE,
+                theme::MUTED_TEXT,
+            ))
+            .ui(ui, |ui| {
                 let user = member.user_key;
                 let promote = member.role == Role::Member;
                 let label = if promote {

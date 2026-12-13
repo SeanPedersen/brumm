@@ -19,11 +19,13 @@ const TOP_BAR_PAD_X: i8 = 4;
 const TOP_BAR_PAD_Y: i8 = 8;
 /// Gap between a side button and the search pill.
 const TOP_BAR_GAP: f32 = 4.0;
-/// Fixed width of the ☰ menu: wide enough for the profile header, no wider.
+/// Fixed width of the main menu: wide enough for the profile header, no wider.
 const MAIN_MENU_WIDTH: f32 = 240.0;
 /// Hit target for the menu, add, and close glyphs. Clamped so theme button padding
 /// cannot widen the slot and leave a band of empty space beside the pill.
 const TOP_BAR_BUTTON: f32 = 28.0;
+const MENU_ICON_SIZE: f32 = 18.0;
+const CLOSE_ICON_SIZE: f32 = 14.0;
 const SEARCH_MARGIN_X: i8 = 12;
 const SEARCH_MARGIN_Y: i8 = 8;
 const ROW_TEXT_GAP: f32 = 12.0;
@@ -102,7 +104,12 @@ fn top_bar(ui: &mut egui::Ui, state: &AppState, view: &mut ViewState, commands: 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let end = icon_slot(ui, |ui| {
                         if searching {
-                            if icon_button(ui, "✕", 18.0, theme::MUTED_TEXT)
+                            if ui
+                                .add(svg_icon_button(
+                                    icons::svg::CLOSE,
+                                    CLOSE_ICON_SIZE,
+                                    theme::MUTED_TEXT,
+                                ))
                                 .on_hover_text("Close search")
                                 .clicked()
                             {
@@ -148,6 +155,18 @@ fn icon_slot(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> Rect {
 
 fn icon_button_widget(glyph: &str, size: f32, color: egui::Color32) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(glyph).size(size).color(color))
+        .fill(egui::Color32::TRANSPARENT)
+        .frame(false)
+        .min_size(Vec2::splat(TOP_BAR_BUTTON))
+}
+
+/// Like [`icon_button_widget`] with an SVG icon instead of a font glyph.
+fn svg_icon_button(
+    source: egui::ImageSource<'static>,
+    size: f32,
+    color: egui::Color32,
+) -> egui::Button<'static> {
+    icons::svg::button(source, size, color)
         .fill(egui::Color32::TRANSPARENT)
         .frame(false)
         .min_size(Vec2::splat(TOP_BAR_BUTTON))
@@ -352,82 +371,84 @@ fn menu_button(
     view: &mut ViewState,
     commands: &mut Vec<Command>,
 ) {
-    egui::menu::MenuButton::from_button(icon_button_widget("☰", 18.0, theme::MUTED_TEXT)).ui(
-        ui,
-        |ui| {
-            ui.set_width(MAIN_MENU_WIDTH);
-            if let Some(profile) = &state.profile {
-                ui.horizontal(|ui| {
-                    avatar::show(
-                        ui,
-                        theme::HEADER_AVATAR_SIZE,
-                        &profile.user_key,
-                        &profile.display_name,
-                        state.avatars.get(&profile.user_key),
+    egui::menu::MenuButton::from_button(svg_icon_button(
+        icons::svg::MENU,
+        MENU_ICON_SIZE,
+        theme::MUTED_TEXT,
+    ))
+    .ui(ui, |ui| {
+        ui.set_width(MAIN_MENU_WIDTH);
+        if let Some(profile) = &state.profile {
+            ui.horizontal(|ui| {
+                avatar::show(
+                    ui,
+                    theme::HEADER_AVATAR_SIZE,
+                    &profile.user_key,
+                    &profile.display_name,
+                    state.avatars.get(&profile.user_key),
+                );
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&profile.display_name).strong())
+                            .truncate(),
                     );
-                    ui.vertical(|ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&profile.display_name).strong())
-                                .truncate(),
-                        );
-                        ui.label(
-                            egui::RichText::new(&profile.fingerprint)
-                                .monospace()
-                                .small()
-                                .color(theme::MUTED_TEXT),
-                        )
-                        .on_hover_text(
-                            "Your fingerprint — compare it with contacts to verify each other",
-                        );
-                    });
+                    ui.label(
+                        egui::RichText::new(&profile.fingerprint)
+                            .monospace()
+                            .small()
+                            .color(theme::MUTED_TEXT),
+                    )
+                    .on_hover_text(
+                        "Your fingerprint — compare it with contacts to verify each other",
+                    );
                 });
-                ui.separator();
-            }
-            if ui.button("Set profile photo…").clicked() {
-                view.chat
-                    .dialogs
-                    .pick_avatar(ui.ctx(), crate::ui::files::AvatarTarget::Profile);
-                ui.close();
-            }
-            if state
-                .profile
-                .as_ref()
-                .is_some_and(|profile| state.avatars.contains_key(&profile.user_key))
-                && ui.button("Remove profile photo").clicked()
-            {
-                view.remove_avatar_requested = true;
-                ui.close();
-            }
+            });
             ui.separator();
-            if ui.button("Add contact").clicked() {
-                view.add_contact.open = true;
-                ui.close();
-            }
-            if ui.button("New group").clicked() {
-                view.new_group.open();
-                ui.close();
-            }
-            if crate::ui::sound::SoundUi::SUPPORTED && ui.button("Sound…").clicked() {
-                view.sound_requested = true;
-                ui.close();
-            }
-            crate::ui::retention::default_submenu(ui, state, &mut view.chat.retention, commands);
-            let devices = format!("Devices ({})", state.devices.len());
-            if ui.button(devices).clicked() {
-                view.devices.open = true;
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(egui::RichText::new("Log out…").color(theme::DANGER))
-                .clicked()
-            {
-                view.logout.confirm_open = true;
-                ui.close();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), version_label);
-        },
-    );
+        }
+        if ui.button("Set profile photo…").clicked() {
+            view.chat
+                .dialogs
+                .pick_avatar(ui.ctx(), crate::ui::files::AvatarTarget::Profile);
+            ui.close();
+        }
+        if state
+            .profile
+            .as_ref()
+            .is_some_and(|profile| state.avatars.contains_key(&profile.user_key))
+            && ui.button("Remove profile photo").clicked()
+        {
+            view.remove_avatar_requested = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Add contact").clicked() {
+            view.add_contact.open = true;
+            ui.close();
+        }
+        if ui.button("New group").clicked() {
+            view.new_group.open();
+            ui.close();
+        }
+        if crate::ui::sound::SoundUi::SUPPORTED && ui.button("Sound…").clicked() {
+            view.sound_requested = true;
+            ui.close();
+        }
+        crate::ui::retention::default_submenu(ui, state, &mut view.chat.retention, commands);
+        let devices = format!("Devices ({})", state.devices.len());
+        if ui.button(devices).clicked() {
+            view.devices.open = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .button(egui::RichText::new("Log out…").color(theme::DANGER))
+            .clicked()
+        {
+            view.logout.confirm_open = true;
+            ui.close();
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), version_label);
+    });
 }
 
 /// Returns the chat the user clicked, if any.
