@@ -19,7 +19,10 @@ esac
 # Opus is built with CMake; its CMakeLists predates CMake 4's minimum policy version.
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
 IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --locked -p brumm-app --lib --target "$rust_target" $cargo_flags
-cargo_dir=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+metadata=$(cargo metadata --locked --format-version 1 --no-deps)
+cargo_dir=$(print -r -- "$metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+# The app version comes from the Cargo workspace (read by project.yml).
+export BRUMM_VERSION=$(print -r -- "$metadata" | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "brumm-app"))')
 
 mkdir -p "ios-egui/Generated/$rust_target"
 cp -c "$cargo_dir/$rust_target/$out/libbrumm_app.a" "ios-egui/Generated/$rust_target/libbrumm_app.a"
