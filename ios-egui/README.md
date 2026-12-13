@@ -35,7 +35,9 @@ ships its own end-to-end encryption) and add yourself as an internal tester.
 ## Known gaps
 
 - Keyboard: winit `UIKeyInput` only (no IME composition, autocorrect, predictive text, or accessory bar). The keyboard frame is observed via `UIKeyboardWillChangeFrame/WillHide` (`vendor/egui-winit/src/safe_area.rs`, "brumm patch") and replaces the bottom safe-area inset, so the composer rises (instant jump, no animation). Scroll-stick-to-bottom while the composer rises is unverified with a non-empty chat.
-- Clipboard: egui text copy/paste via `UIPasteboard.general` (patched `vendor/egui-winit` clipboard); no file/image paste. No file picker (stub returns "cancelled").
+- Clipboard: egui text copy/paste via `UIPasteboard.general` (patched `vendor/egui-winit` clipboard); no file/image paste. Files and photos come from Apple's pickers
+  (`Host/FilePicker.swift`); saving puts the file in the app's folder in the Files app, without a
+  confirmation.
 - VoiceOver: accesskit is compiled in but unverified on iOS.
 - Audio: `Host/AudioSession.swift` sets up the session. Calls are untested and have no echo
   cancellation (use headphones); the phone's microphone is used even with Bluetooth headphones; calls

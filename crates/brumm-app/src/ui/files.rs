@@ -1,24 +1,29 @@
 //! File dialogs (native ones run on helper threads so the UI never blocks; the browser uses
-//! `web_files`) and the file/image
-//! preparation that goes with them: reading an attachment, shrinking a profile photo, and
-//! building a bubble-sized preview. JPEG previews are scaled during decode. Callers run
-//! `prepare_chat_image` off the UI thread.
+//! `web_files`), clipboard files and reading an attachment. Image preparation is in `images`.
 
 use std::{
-    io::Cursor,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
 };
 
 use brumm_core::{
     api::ConversationId,
-    wire::{MAX_AVATAR_BYTES, MAX_FILE_BYTES, MessageId},
+    wire::{MAX_FILE_BYTES, MessageId},
 };
-use image::{DynamicImage, ImageEncoder, codecs::jpeg::JpegEncoder, imageops::FilterType};
 
-/// Candidate avatar edge lengths, largest first; the first one that fits the size budget wins.
-const AVATAR_EDGE_STEPS: [u32; 5] = [192, 160, 128, 96, 64];
-const AVATAR_JPEG_QUALITY: u8 = 85;
+#[cfg(any(target_os = "ios", test))]
+mod export_path;
+mod images;
+#[cfg(target_os = "ios")]
+mod ios_dialog;
+
+pub(crate) use images::release_freed_heap;
+pub use images::{
+    ChatImage, IMAGE_BUBBLE_EDGE, attachment_from_encoded, attachment_from_pixels,
+    avatar_from_bytes, avatar_from_file, prepare_chat_image, preview_max_edge,
+};
+use images::{decode_upright, open_upright, shrink_to_fit};
+
 const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 /// Outcome of a dialog the user confirmed.
@@ -209,19 +214,8 @@ impl FileDialogs {
     }
 }
 
-/// No native file dialogs on iOS (spike): picking and saving report "cancelled".
 #[cfg(target_os = "ios")]
-mod native_dialog {
-    use std::path::PathBuf;
-
-    pub fn pick_file(_title: &str, _extensions: Option<&[&str]>) -> Option<PathBuf> {
-        None
-    }
-
-    pub fn save_file(_title: &str, _file_name: String) -> Option<PathBuf> {
-        None
-    }
-}
+use ios_dialog as native_dialog;
 
 /// rfd's blocking dialogs, called on helper threads.
 #[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
@@ -272,7 +266,7 @@ pub fn read_attachment(path: &Path) -> Result<(String, Vec<u8>), String> {
                 format_size(MAX_FILE_BYTES)
             ));
         }
-        let source = image::open(path).map_err(|err| format!("cannot open image: {err}"))?;
+        let source = open_upright(path)?;
         return shrink_to_fit(
             &source,
             Path::new(&name)
@@ -301,8 +295,7 @@ pub fn attachment_from_dropped(name: String, bytes: &[u8]) -> Result<(String, Ve
             format_size(MAX_FILE_BYTES)
         ));
     }
-    let source =
-        image::load_from_memory(bytes).map_err(|err| format!("cannot open image: {err}"))?;
+    let source = decode_upright(bytes).map_err(|err| format!("cannot open image: {err}"))?;
     let stem = Path::new(&name)
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -401,277 +394,6 @@ fn path_from_uri(line: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(bytes).ok()?))
 }
 
-const PASTED_IMAGE_STEM: &str = "pasted-image";
-const PASTED_IMAGE_NAME: &str = "pasted-image.png";
-const SHRINK_SCALES: [f32; 7] = [1.0, 0.75, 0.55, 0.4, 0.3, 0.2, 0.12];
-const SHRUNK_JPEG_QUALITY: u8 = 85;
-/// Longest edge of a chat image bubble, in logical pixels.
-pub const IMAGE_BUBBLE_EDGE: f32 = 320.0;
-/// Physical-pixel cap for a preview (a 3× display of the bubble). Above this the texture
-/// costs RAM the bubble cannot show.
-const PREVIEW_PIXEL_CAP: u32 = 960;
-const PREVIEW_JPEG_QUALITY: u8 = 80;
-
-/// Source pixel size, plus a display image when the original is larger than the bubble.
-pub struct ChatImage {
-    pub size: (u32, u32),
-    /// Encoded preview. `None` when the original is already small enough to decode as-is.
-    pub preview: Option<Vec<u8>>,
-}
-
-/// Longest edge of the texture, in physical pixels, for the current screen scale.
-pub fn preview_max_edge(pixels_per_point: f32) -> u32 {
-    let scaled = (IMAGE_BUBBLE_EDGE * pixels_per_point.max(1.0)).ceil() as u32;
-    scaled.clamp(IMAGE_BUBBLE_EDGE as u32, PREVIEW_PIXEL_CAP)
-}
-
-/// Reads an image header and, when the photo is larger than `max_edge`, re-encodes a preview.
-/// JPEG is scaled during the IDCT (1/2, 1/4 or 1/8), so a 4K photo never becomes a full-size
-/// bitmap. The bitmap is dropped before this returns. `None` means the bytes are not an image.
-pub fn prepare_chat_image(bytes: &[u8], max_edge: u32) -> Option<ChatImage> {
-    let max_edge = max_edge.max(1);
-    if bytes.starts_with(JPEG_MAGIC)
-        && let Some(image) = prepare_jpeg(bytes, max_edge)
-    {
-        return Some(image);
-    }
-    prepare_generic(bytes, max_edge)
-}
-
-const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8];
-
-/// JPEG thumbnail via scaled IDCT. `None` means "not a JPEG we can scale"; the caller falls back.
-fn prepare_jpeg(bytes: &[u8], max_edge: u32) -> Option<ChatImage> {
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    decoder.read_info().ok()?;
-    let info = decoder.info()?;
-    let (width, height) = (u32::from(info.width), u32::from(info.height));
-    if width == 0 || height == 0 {
-        return None;
-    }
-    if width.max(height) <= max_edge {
-        return Some(ChatImage {
-            size: (width, height),
-            preview: None,
-        });
-    }
-    if !matches!(
-        info.pixel_format,
-        jpeg_decoder::PixelFormat::RGB24 | jpeg_decoder::PixelFormat::L8
-    ) {
-        return None;
-    }
-    let (scaled_w, scaled_h) = decoder
-        .scale(
-            max_edge.min(u32::from(u16::MAX)) as u16,
-            max_edge.min(u32::from(u16::MAX)) as u16,
-        )
-        .ok()?;
-    let pixels = decoder.decode().ok()?;
-    let decoded = image_from_jpeg(info.pixel_format, scaled_w, scaled_h, pixels)?;
-    let (target_w, target_h) = fit_edge(width, height, max_edge);
-    let resized = if decoded.width() == target_w && decoded.height() == target_h {
-        decoded
-    } else {
-        decoded.thumbnail(target_w, target_h)
-    };
-    Some(ChatImage {
-        size: (width, height),
-        preview: Some(encode_preview(resized)?),
-    })
-}
-
-fn image_from_jpeg(
-    format: jpeg_decoder::PixelFormat,
-    width: u16,
-    height: u16,
-    pixels: Vec<u8>,
-) -> Option<DynamicImage> {
-    let (width, height) = (u32::from(width), u32::from(height));
-    match format {
-        jpeg_decoder::PixelFormat::RGB24 => {
-            image::RgbImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgb8)
-        }
-        jpeg_decoder::PixelFormat::L8 => {
-            image::GrayImage::from_raw(width, height, pixels).map(DynamicImage::ImageLuma8)
-        }
-        _ => None,
-    }
-}
-
-fn fit_edge(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
-    let scale = max_edge as f32 / width.max(height) as f32;
-    let target_w = ((width as f32 * scale).round() as u32).max(1);
-    let target_h = ((height as f32 * scale).round() as u32).max(1);
-    (target_w, target_h)
-}
-
-fn prepare_generic(bytes: &[u8], max_edge: u32) -> Option<ChatImage> {
-    let (width, height) = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()?;
-    if width == 0 || height == 0 {
-        return None;
-    }
-    if width.max(height) <= max_edge {
-        return Some(ChatImage {
-            size: (width, height),
-            preview: None,
-        });
-    }
-    let (target_w, target_h) = fit_edge(width, height, max_edge);
-    // Scope the decode so the full bitmap is freed before the preview is encoded.
-    let resized = {
-        let decoded = image::load_from_memory(bytes).ok()?;
-        decoded.thumbnail(target_w, target_h)
-    };
-    let preview = encode_preview(resized)?;
-    Some(ChatImage {
-        size: (width, height),
-        preview: Some(preview),
-    })
-}
-
-/// glibc keeps a freed multi-megabyte image in the heap. Call this on the decode thread.
-pub(crate) fn release_freed_heap() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[allow(
-        unsafe_code,
-        reason = "FFI call to glibc malloc_trim, no memory-safety preconditions"
-    )]
-    unsafe {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        malloc_trim(0);
-    }
-}
-
-/// JPEG for opaque photos, PNG when the source has alpha (a JPEG would turn it black).
-fn encode_preview(image: DynamicImage) -> Option<Vec<u8>> {
-    let mut encoded = Vec::new();
-    let (width, height) = (image.width(), image.height());
-    if image.color().has_alpha() {
-        let rgba = image.into_rgba8();
-        image::codecs::png::PngEncoder::new(&mut encoded)
-            .write_image(
-                rgba.as_raw(),
-                width,
-                height,
-                image::ExtendedColorType::Rgba8,
-            )
-            .ok()?;
-    } else {
-        let rgb = image.into_rgb8();
-        JpegEncoder::new_with_quality(&mut encoded, PREVIEW_JPEG_QUALITY)
-            .write_image(rgb.as_raw(), width, height, image::ExtendedColorType::Rgb8)
-            .ok()?;
-    }
-    Some(encoded)
-}
-
-/// Clipboard pixels as an attachment: PNG when it fits the file limit, otherwise a shrunken JPEG.
-pub fn attachment_from_pixels(image: &egui::ColorImage) -> Result<(String, Vec<u8>), String> {
-    let [width, height] = image.size;
-    let rgba = image::RgbaImage::from_raw(width as u32, height as u32, image.as_raw().to_vec())
-        .ok_or_else(|| "cannot read pasted image".to_owned())?;
-    attachment_from_decoded(DynamicImage::ImageRgba8(rgba))
-}
-
-/// Clipboard image file bytes (e.g. PNG) as an attachment, shrunk when over the file limit.
-pub fn attachment_from_encoded(bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
-    if bytes.len() <= MAX_FILE_BYTES {
-        return Ok((PASTED_IMAGE_NAME.to_owned(), bytes));
-    }
-    let decoded = image::load_from_memory(&bytes)
-        .map_err(|err| format!("cannot read pasted image: {err}"))?;
-    shrink_to_fit(&decoded, PASTED_IMAGE_STEM)
-}
-
-fn attachment_from_decoded(decoded: DynamicImage) -> Result<(String, Vec<u8>), String> {
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut png)
-        .write_image(
-            decoded.as_bytes(),
-            decoded.width(),
-            decoded.height(),
-            decoded.color().into(),
-        )
-        .map_err(|err| format!("cannot encode pasted image: {err}"))?;
-    if png.len() <= MAX_FILE_BYTES {
-        return Ok((PASTED_IMAGE_NAME.to_owned(), png));
-    }
-    shrink_to_fit(&decoded, PASTED_IMAGE_STEM)
-}
-
-/// Re-encodes as JPEG at progressively smaller sizes until it fits the file limit.
-fn shrink_to_fit(source: &DynamicImage, stem: &str) -> Result<(String, Vec<u8>), String> {
-    let rgb = DynamicImage::ImageRgb8(source.to_rgb8());
-    for scale in SHRINK_SCALES {
-        let width = ((rgb.width() as f32 * scale) as u32).max(1);
-        let height = ((rgb.height() as f32 * scale) as u32).max(1);
-        let resized = if scale < 1.0 {
-            rgb.resize_exact(width, height, FilterType::Lanczos3)
-        } else {
-            rgb.clone()
-        };
-        let mut encoded = Vec::new();
-        JpegEncoder::new_with_quality(&mut encoded, SHRUNK_JPEG_QUALITY)
-            .write_image(
-                resized.as_bytes(),
-                width,
-                height,
-                image::ExtendedColorType::Rgb8,
-            )
-            .map_err(|err| format!("cannot encode image: {err}"))?;
-        if encoded.len() <= MAX_FILE_BYTES {
-            return Ok((format!("{stem}.jpg"), encoded));
-        }
-    }
-    Err(format!(
-        "image could not be shrunk below {}",
-        format_size(MAX_FILE_BYTES)
-    ))
-}
-
-/// Center-crops to a square and shrinks until the JPEG fits the avatar budget.
-pub fn avatar_from_file(path: &Path) -> Result<Vec<u8>, String> {
-    let source = image::open(path).map_err(|err| format!("cannot open image: {err}"))?;
-    avatar_from_image(source)
-}
-
-pub fn avatar_from_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let source =
-        image::load_from_memory(bytes).map_err(|err| format!("cannot open image: {err}"))?;
-    avatar_from_image(source)
-}
-
-fn avatar_from_image(source: DynamicImage) -> Result<Vec<u8>, String> {
-    let square = center_square(source);
-    for edge in AVATAR_EDGE_STEPS {
-        let resized = square
-            .resize_exact(edge, edge, FilterType::Lanczos3)
-            .to_rgb8();
-        let mut encoded = Vec::new();
-        let encoder = JpegEncoder::new_with_quality(&mut encoded, AVATAR_JPEG_QUALITY);
-        encoder
-            .write_image(resized.as_raw(), edge, edge, image::ExtendedColorType::Rgb8)
-            .map_err(|err| format!("cannot encode image: {err}"))?;
-        if encoded.len() <= MAX_AVATAR_BYTES {
-            return Ok(encoded);
-        }
-    }
-    Err("image could not be shrunk enough for a profile photo".to_owned())
-}
-
-fn center_square(image: DynamicImage) -> DynamicImage {
-    let edge = image.width().min(image.height());
-    let (x, y) = ((image.width() - edge) / 2, (image.height() - edge) / 2);
-    image.crop_imm(x, y, edge, edge)
-}
-
 /// "1.4 MB", "820 KB", "12 B"
 pub fn format_size(bytes: usize) -> String {
     const KIB: f64 = 1024.0;
@@ -697,16 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn oversized_images_are_shrunk_under_the_limit() {
-        let noise = image::RgbImage::from_fn(1600, 1600, |x, y| {
-            image::Rgb([((x * 7) ^ (y * 13)) as u8, (x * y) as u8, (x ^ y) as u8])
-        });
-        let (name, data) = shrink_to_fit(&DynamicImage::ImageRgb8(noise), "big").expect("shrinks");
-        assert_eq!(name, "big.jpg");
-        assert!(data.len() <= MAX_FILE_BYTES);
-    }
-
-    #[test]
     fn decodes_file_uris() {
         assert_eq!(
             path_from_uri("file:///home/a/b%20c.png\r"),
@@ -720,61 +432,5 @@ mod tests {
         assert_eq!(format_size(12), "12 B");
         assert_eq!(format_size(2048), "2 KB");
         assert_eq!(format_size(3 * 1024 * 1024), "3.0 MB");
-    }
-
-    fn encode_rgb(width: u32, height: u32) -> Vec<u8> {
-        let pixels = image::RgbImage::from_pixel(width, height, image::Rgb([40, 90, 140]));
-        let mut bytes = Vec::new();
-        pixels
-            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .expect("encode png");
-        bytes
-    }
-
-    #[test]
-    fn large_photos_become_a_bubble_sized_preview() {
-        let bytes = encode_rgb(2000, 1000);
-        let prepared = prepare_chat_image(&bytes, 320).expect("image");
-        assert_eq!(prepared.size, (2000, 1000));
-        let preview = prepared.preview.expect("downscaled");
-        let (width, height) = image::ImageReader::new(Cursor::new(preview.as_slice()))
-            .with_guessed_format()
-            .unwrap()
-            .into_dimensions()
-            .unwrap();
-        assert_eq!((width, height), (320, 160));
-        assert!(preview.len() < 64 * 1024);
-    }
-
-    #[test]
-    fn large_jpegs_are_scaled_down_to_the_bubble() {
-        let pixels = image::RgbImage::from_pixel(2000, 1000, image::Rgb([40, 90, 140]));
-        let mut bytes = Vec::new();
-        JpegEncoder::new_with_quality(&mut bytes, 85)
-            .write_image(pixels.as_raw(), 2000, 1000, image::ExtendedColorType::Rgb8)
-            .expect("encode jpeg");
-        let prepared = prepare_chat_image(&bytes, 320).expect("image");
-        assert_eq!(prepared.size, (2000, 1000));
-        let preview = prepared.preview.expect("downscaled");
-        assert!(preview.len() < bytes.len());
-        let (width, height) = image::ImageReader::new(Cursor::new(preview.as_slice()))
-            .with_guessed_format()
-            .unwrap()
-            .into_dimensions()
-            .unwrap();
-        assert_eq!((width, height), (320, 160));
-    }
-
-    #[test]
-    fn small_photos_keep_their_original_bytes() {
-        let bytes = encode_rgb(64, 48);
-        let prepared = prepare_chat_image(&bytes, 320).expect("image");
-        assert_eq!(prepared.size, (64, 48));
-        assert!(prepared.preview.is_none());
-    }
-
-    #[test]
-    fn non_images_are_not_previews() {
-        assert!(prepare_chat_image(b"not an image", 320).is_none());
     }
 }

@@ -67,8 +67,9 @@ Target: window in ~100 ms, private memory in the tens of MB. Keep it that way.
 - Shipping: `cargo build --profile dist`. `cargo build --release` is the fast local profile.
 
 ## Code conventions
-- Only use safe Rust. Exceptions, both iOS only: the C entry point (`ios_entry.rs`) and CoreText
-  emoji (`ui/apple_emoji.rs`). A new `unsafe` needs the user's OK; none may parse network bytes.
+- Only use safe Rust. Exceptions, all iOS only: the C entry point (`ios_entry.rs`), CoreText emoji
+  (`ui/apple_emoji.rs`) and the file picker call (`ui/files/ios_dialog.rs`). A new `unsafe` needs
+  the user's OK; none may parse network bytes.
 - Names for constants, no magic numbers. Module doc comment at the top of every file.
 - Rust 2024. Keep modules small and single-purpose; pure logic separate from I/O.
 - Tests mirror the layers: pure unit tests, local e2e through the `TestNode` harness (in-memory Nostr relay), ignored internet tests for real networks.
