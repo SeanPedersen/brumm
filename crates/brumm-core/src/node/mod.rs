@@ -27,6 +27,7 @@ mod groups;
 pub use groups::GroupTiming;
 mod history_sync;
 mod inbound;
+mod introductions;
 mod linking;
 mod logout;
 mod posting;
@@ -55,7 +56,6 @@ use crate::{
     call::audio::CallAudio,
     e2ee::DeviceCrypto,
     identity::{DeviceList, Profile, UserIdentity, UserKey, fingerprint},
-    invite::Invite,
     link::LinkTicket,
     mailbox::{self, GroupLetter, Mailbox, MailboxDelivery},
     store::Store,
@@ -219,7 +219,7 @@ struct PendingLink {
 /// Results of network work spawned off the actor loop.
 enum Outcome {
     Hello {
-        invite: Box<Invite>,
+        route: Box<contacts::HelloRoute>,
         /// The Hello sent, to post by mailbox if the inviter is unreachable.
         hello: crate::crypto::Sealed,
         reply: Result<Reply>,
@@ -507,6 +507,7 @@ impl Node {
         }
         self.emit_pinned();
         self.emit_pending_contacts();
+        self.emit_contact_requests();
         self.emit_devices();
         let syncing = self.refresh_history_sync();
         self.report(syncing);
@@ -634,10 +635,10 @@ impl Node {
     fn handle_outcome(&mut self, outcome: Outcome) -> Result<()> {
         match outcome {
             Outcome::Hello {
-                invite,
+                route,
                 hello,
                 reply,
-            } => self.finish_hello(*invite, hello, reply),
+            } => self.finish_hello(*route, hello, reply),
             Outcome::HelloPosted { device, result } => self.finish_hello_post(device, result),
             Outcome::Link { device, reply } => self.finish_link(device, reply),
             Outcome::Delivery {

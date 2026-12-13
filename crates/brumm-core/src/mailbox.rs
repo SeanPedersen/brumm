@@ -18,7 +18,8 @@
 //!
 //! A **hello letter** (`hello:` + base64 of a `HelloLetter`) accepts an invite of an inviter that
 //! is offline (SPEC.md §5.1): it carries the invite secret besides the session-opening message.
-//! The sender is no contact yet, so it is handled apart from ordinary letters.
+//! The sender is no contact yet, so it is handled apart from ordinary letters. An **intro
+//! letter** (`intro:` + base64 of a `Letter`) likewise carries a contact request (SPEC.md §5.2).
 //!
 //! **Group letters** (SPEC.md §14.4, item 3) carry one encoded group unit for every member at
 //! once: the `p` tag is a key derived from the epoch secret ([`group_tag_keys`]), so it changes
@@ -80,6 +81,8 @@ const PART_BYTES: usize = 24 * 1024;
 const PART_PREFIX: &str = "part:";
 /// Marks a hello letter's plaintext (never split into parts: a profile is far below one event).
 const HELLO_PREFIX: &str = "hello:";
+/// Marks an intro letter's plaintext (a contact request; one event, like a hello).
+const INTRO_PREFIX: &str = "intro:";
 /// Largest payload the mailbox carries (direct letter or group unit); larger only goes direct.
 pub const MAX_MAILBOX_BYTES: usize = PART_BYTES * parts::MAX_PARTS;
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -160,8 +163,18 @@ pub struct MailboxDelivery {
     pub from: EndpointId,
     pub sealed: Sealed,
     pub posted_at_secs: u64,
-    /// Set for a hello letter: the invite it accepts.
-    pub invite_secret: Option<InviteSecret>,
+    pub kind: LetterKind,
+}
+
+/// What a letter from our inbox carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LetterKind {
+    /// An envelope from a known device (or an inviter's answer).
+    Envelope,
+    /// A Hello accepting the invite with this secret.
+    Hello(InviteSecret),
+    /// A contact request (`Frame::Introduce`).
+    Introduce,
 }
 
 /// A group letter: one encoded group unit, still to be verified by the node.
@@ -420,6 +433,21 @@ impl Mailbox {
         self.post_events(to, &[event]).await
     }
 
+    /// Posts a contact request to the recipient (it is offline).
+    pub async fn post_intro(
+        &self,
+        to: &MailboxAddress,
+        from: EndpointId,
+        sealed: Sealed,
+    ) -> Result<()> {
+        let letter = Letter {
+            sender: from,
+            sealed,
+        };
+        let event = seal_prefixed(to, INTRO_PREFIX, &wire::encode(&letter))?;
+        self.post_events(to, &[event]).await
+    }
+
     /// Drops and reopens every relay connection, then asks again for letters posted after
     /// `since_secs`. The browser cannot ping its WebSockets, so a tab that was suspended or
     /// changed networks may hold a dead connection that never reports an error; this is how it
@@ -454,12 +482,14 @@ fn seal_letter(to: &MailboxAddress, letter: Letter) -> Result<Vec<Event>> {
 }
 
 fn seal_hello(to: &MailboxAddress, hello: &HelloLetter) -> Result<Event> {
+    seal_prefixed(to, HELLO_PREFIX, &wire::encode(hello))
+}
+
+/// One event whose plaintext is `prefix` + base64 of `payload` (never split into parts).
+fn seal_prefixed(to: &MailboxAddress, prefix: &str, payload: &[u8]) -> Result<Event> {
     let recipient = PublicKey::from_slice(&to.inbox_key)?;
-    let plaintext = format!("{HELLO_PREFIX}{}", BASE64.encode(&wire::encode(hello)));
-    ensure!(
-        plaintext.len() <= MAX_LETTER_BYTES,
-        "hello letter too large"
-    );
+    let plaintext = format!("{prefix}{}", BASE64.encode(payload));
+    ensure!(plaintext.len() <= MAX_LETTER_BYTES, "letter too large");
     seal_event(recipient, plaintext)
 }
 
@@ -564,7 +594,16 @@ fn open_letter(
             from: hello.sender,
             sealed: hello.sealed,
             posted_at_secs,
-            invite_secret: Some(hello.invite_secret),
+            kind: LetterKind::Hello(hello.invite_secret),
+        }));
+    }
+    if let Some(encoded) = plaintext.strip_prefix(INTRO_PREFIX) {
+        let letter: Letter = wire::decode(&BASE64.decode(encoded.as_bytes())?)?;
+        return Ok(Some(MailboxDelivery {
+            from: letter.sender,
+            sealed: letter.sealed,
+            posted_at_secs,
+            kind: LetterKind::Introduce,
         }));
     }
     let Some((payload, posted_at_secs)) = payload_of(&plaintext, posted_at_secs, assembler)? else {
@@ -575,7 +614,7 @@ fn open_letter(
         from: letter.sender,
         sealed: letter.sealed,
         posted_at_secs,
-        invite_secret: None,
+        kind: LetterKind::Envelope,
     }))
 }
 
@@ -664,8 +703,31 @@ mod tests {
         .unwrap()
         .expect("whole letter");
         assert_eq!(
-            (opened.from, opened.sealed, opened.invite_secret),
-            (sender, hello.sealed, Some([3; 16]))
+            (opened.from, opened.sealed, opened.kind),
+            (sender, hello.sealed, LetterKind::Hello([3; 16]))
+        );
+    }
+
+    #[test]
+    fn intro_letters_are_marked() {
+        let device_secret = [4; 32];
+        let to = address(&device_secret, default_relays());
+        let sender = iroh::SecretKey::generate().public();
+        let letter = Letter {
+            sender,
+            sealed: sealed(64),
+        };
+        let event = seal_prefixed(&to, INTRO_PREFIX, &wire::encode(&letter)).unwrap();
+        let opened = open_letter(
+            &inbox_keys(&device_secret),
+            &event,
+            &mut Assembler::default(),
+        )
+        .unwrap()
+        .expect("whole letter");
+        assert_eq!(
+            (opened.from, opened.sealed, opened.kind),
+            (sender, letter.sealed, LetterKind::Introduce)
         );
     }
 

@@ -23,9 +23,11 @@ use crate::{
         call,
         chat_search::{self, Pending},
         composer::{self, Composer},
-        editing,
+        contact_card, editing,
         files::{self, FileDialogs},
-        group_rows, icons, retention, sync_hint, theme, time_fmt,
+        group_rows, icons, retention,
+        share_contact::{self, ShareContactView},
+        sync_hint, theme, time_fmt,
         voice::VoiceUi,
     },
 };
@@ -117,6 +119,8 @@ pub struct ChatView {
     delete_dialog: Option<DeleteDialog>,
     /// A shorter disappearing-messages time waiting for confirmation (chat header or ☰ default).
     pub retention: retention::Confirm,
+    /// "Share a contact" dialog, opened from the composer's attach menu.
+    share_contact: ShareContactView,
     requested_attachments: HashSet<(ConversationId, MessageId)>,
     /// Chat whose composer still has to receive focus after it was opened.
     pending_focus: Option<ConversationId>,
@@ -251,6 +255,7 @@ pub fn show(
     let Some(view) = state.chat_title(&conversation) else {
         return false;
     };
+    share_contact::show(ui, state, &mut chat.share_contact, commands);
     voice.note_open_chat(conversation);
     let messages = state
         .conversations
@@ -348,8 +353,13 @@ pub fn show(
                 last_own_text,
                 voice: Some(&mut *voice),
                 call_active,
+                can_share_contact: matches!(conversation, ConversationId::Direct(_))
+                    && !state.is_notes(&conversation),
             };
             let output = composer::show(ui, composer, commands);
+            if output.share_contact {
+                chat.share_contact.open(conversation);
+            }
             if output.had_focus && grab_focus {
                 chat.pending_focus = None;
             }
@@ -1487,6 +1497,7 @@ fn paint_rows(
             message,
             attachment.map(|loaded| &loaded.bytes[..]),
         );
+        let card_status = contact_card::status(state, message);
         let highlight = chat.search.highlighted() == Some(message.id);
         let band = highlight.then(|| ui.painter().add(egui::Shape::Noop));
         let bubble_top = ui.cursor().min.y;
@@ -1499,6 +1510,7 @@ fn paint_rows(
                 selected: chat.selection.contains(&message.id),
                 line_starts: &chat.rows[index].line_starts,
                 voice: voice_view,
+                card_line: card_status.map(contact_card::CardStatus::label),
             };
             bubble::show(ui, message, &inputs)
         };
@@ -1528,6 +1540,10 @@ fn paint_rows(
             if let Action::Voice(action) = action {
                 let bytes = attachment.map(|loaded| loaded.bytes.clone());
                 voice.act(conversation, message, action, bytes, commands);
+                continue;
+            }
+            if let Action::OpenCard = action {
+                commands.extend(contact_card::tap(state, conversation, message));
                 continue;
             }
             apply_action(ui, chat, conversation, messages, message, action, commands);
@@ -1805,8 +1821,8 @@ fn apply_action(
                 attachment.name.clone(),
             );
         }
-        // Handled by the voice player before this is called.
-        Action::Voice(_) => {}
+        // Handled before this is called (they need the player or the app state).
+        Action::Voice(_) | Action::OpenCard => {}
         Action::Delete => {
             let ids = if chat.selection.contains(&message.id) {
                 chat.selection.clone()
@@ -1942,6 +1958,7 @@ mod tests {
                 system: false,
                 call: None,
                 retention: None,
+                contact: None,
             })
             .collect();
         state.conversations.insert(CONTACT, messages);
@@ -2461,6 +2478,7 @@ mod tests {
                 system: false,
                 call: None,
                 retention: None,
+                contact: None,
             })
             .collect();
         harness.state.conversations.insert(CONTACT, messages);
@@ -2518,6 +2536,7 @@ mod tests {
                 system: false,
                 call: None,
                 retention: None,
+                contact: None,
             })
             .collect();
         harness.state.conversations.insert(CONTACT, messages);
@@ -2555,6 +2574,7 @@ mod tests {
                 system: false,
                 call: None,
                 retention: None,
+                contact: None,
             });
         }
         let mut long = String::new();
@@ -2577,6 +2597,7 @@ mod tests {
             system: false,
             call: None,
             retention: None,
+            contact: None,
         });
         for index in 0..4u8 {
             messages.push(MessageView {
@@ -2594,6 +2615,7 @@ mod tests {
                 system: false,
                 call: None,
                 retention: None,
+                contact: None,
             });
         }
         harness.state.conversations.insert(CONTACT, messages);
@@ -2659,6 +2681,7 @@ mod tests {
                 system: false,
                 call: None,
                 retention: None,
+                contact: None,
             })
             .collect()
     }

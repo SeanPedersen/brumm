@@ -20,7 +20,7 @@ CLI/daemon protocol: **crates/brumm-cli/protocol.md**. Deploy: `deploy/`.
 - Disappearing messages in 1:1: the shorter of both sides' wishes applies. Groups: admins set it.
 - Markdown is always on in text messages; images are never fetched; raw HTML shows as typed.
 - Touch is decided by the input, not the platform (`touch::is_touch_device`). Layout below the narrow breakpoint shows one pane.
-- Open work: contact cards + intro-gated requests, browser calls, echo cancellation, SQLCipher.
+- Open work: browser calls, echo cancellation, SQLCipher.
 
 ## Invariants: protocol & crypto
 - Core ↔ UI only via `Command` / `Event`. The UI never blocks or awaits and never calls core directly.

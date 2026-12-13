@@ -153,17 +153,26 @@ link = "brumm://invite/" + base32(postcard(Invite))
   from a pending inviter device on the pending session: the HelloAck completes the contact; anything that arrived
   before it is kept decrypted and applied right after. Neither side needs to be online with the other.
 
-### 5.2 Introduction (contact card) [M3]
+### 5.2 Introduction (contact card) [M3 ✅] (`intro.rs`, `node/introductions.rs`)
 ```
-ContactCard { user_key, display_name, intro: Intro }
-Intro { introducer: UK_alice, introducee: UK_carol, subject: UK_bob, ts, sig_UK_alice }
+ContactCard { profile: Profile_bob (as Alice knows it), intro: Intro }          // Body::ContactCard
+Intro { introducer: UK_alice, introducee: UK_carol, subject: UK_bob, at_ms, sig_UK_alice }
+ContactRequest { profile: Profile_carol, intro }                                 // Frame::Introduce
 ```
-1. Alice sends Carol a `ContactCard` for Bob (E2EE message).
-2. Carol resolves `UK_bob` → signed user record (device list + Olm fallback keys + relays + request tag).
-3. Carol sends `ContactRequest { profile_carol, intro }`, encrypted to Bob's fallback keys, directly or
-   to Bob's request tag on Nostr.
-4. Bob accepts only if `intro.introducer` is an existing contact and the signature verifies.
-   **Requests without a valid intro are dropped** (no UI).
+1. Alice sends Carol a `ContactCard` for Bob as a chat message (1:1 chats only; "Contact…" in the attach menu).
+   The card carries Bob's signed device list, so Carol needs no lookup (no pkarr record yet).
+2. Carol taps the card: it must come from its introducer, name her as introducee, verify, and be younger
+   than 30 days (`INTRO_TTL_MS`). She seals a `ContactRequest` on a session from **each** of Bob's devices'
+   fallback keys and sends `Frame::Introduce` directly; an unreachable device gets it as an *intro letter*
+   (§8, `intro:` prefix) in its mailbox. Each is kept as a pending hello (§5.1) and shows as "waiting for Bob
+   to accept"; the direct path is answered with `Reply::RequestReceived` whatever Bob's device decides.
+3. Bob's device checks the profile (signed, sent by a device it lists, matching Olm identity) and the intro
+   (signature, `subject` = Bob, `introducee` = requester, fresh, **`introducer` is Bob's contact**). Anything
+   else is **dropped without a trace**. A valid request is stored with its inbound session and shown as
+   "Carol · introduced by Alice" with **Accept / Decline**.
+4. Accept: Bob adds Carol and answers `Payload::HelloAck(Profile_bob)` on that session, first in the
+   outbox; Carol completes as for an offline invite and drops her other pending hellos to Bob. Decline
+   drops the request silently. A request also settles when Carol becomes a contact on another of Bob's devices.
 
 ---
 
@@ -450,7 +459,7 @@ Out of scope for v0.1: global passive adversaries, traffic analysis, compromised
 |---|---|---|
 | **M1** ✅ | identity (seed), invite + QR, iroh direct text with ack, SQLite history, egui chat | two local profiles can add each other and chat |
 | **M2** ✅ | vodozemac Olm sessions per device pair, sealed hello/profiles | wire carries only Olm ciphertext (besides acks) |
-| **M3** | ✅ Nostr mailbox (offline delivery + receipts) · ✅ offline invite · ⏳ contact cards + intro requests | ✅ `mailbox::never_online_together`, `mailbox::invite_completes_without_both_online`, `network::offline_delivery_via_public_nostr_relays` |
+| **M3** | ✅ Nostr mailbox (offline delivery + receipts) · ✅ offline invite · ✅ contact cards + intro requests | ✅ `mailbox::never_online_together`, `mailbox::invite_completes_without_both_online`, `network::offline_delivery_via_public_nostr_relays` |
 | **M4** | file offers via iroh-blobs | send a 1 GiB file, resume after disconnect |
 | **Multi** ✅ | device lists, linking with contact + history sync, revocation, per-device outbox fan-out | two devices of one user share the conversations |
 | **M5** | keychain-backed SQLCipher, error states, settings, release builds | installable builds for 3 OSes |

@@ -31,6 +31,7 @@ pub const MAX_REACTION_BYTES: usize = 32;
 /// A reply quotes this many characters of the original.
 pub const MAX_REPLY_SNIPPET_CHARS: usize = 100;
 const FILE_SNIPPET_PREFIX: &str = "📎 ";
+const CONTACT_SNIPPET_PREFIX: &str = "👤 ";
 const CALL_SNIPPET: &str = "Call";
 const RETENTION_SNIPPET: &str = "Disappearing messages";
 const TRUNCATION_MARK: char = '…';
@@ -65,6 +66,9 @@ pub enum Frame {
         offset: u64,
         len: u64,
     },
+    /// Pre-key message (from our fallback key) asking to become a contact; plaintext is a
+    /// [`crate::intro::ContactRequest`]. Answered with [`Reply::RequestReceived`].
+    Introduce { sealed: Sealed },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +118,8 @@ pub enum Reply {
         ops: Vec<group::GroupOp>,
         more: bool,
     },
+    /// A contact request was received (it waits for the user, or was dropped: no difference).
+    RequestReceived,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,6 +421,8 @@ pub enum Body {
     /// A 1:1 chat's line about its new retention (SPEC.md §6.8). Written locally by each device
     /// (same id on all of them), never sent to a contact; `Outgoing` when our wish decided it.
     Retention(Retention),
+    /// A contact shared by the sender (SPEC.md §5.2).
+    ContactCard(Box<crate::intro::ContactCard>),
 }
 
 impl Body {
@@ -422,7 +430,7 @@ impl Body {
     pub fn text(&self) -> Option<&str> {
         match self {
             Body::Text(text) | Body::Reply { text, .. } => Some(text),
-            Body::File { .. } | Body::Call(_) | Body::Retention(_) => None,
+            Body::File { .. } | Body::Call(_) | Body::Retention(_) | Body::ContactCard(_) => None,
         }
     }
 
@@ -435,6 +443,7 @@ impl Body {
             Body::File { name, .. } => (name.as_str(), FILE_SNIPPET_PREFIX),
             Body::Call(_) => (CALL_SNIPPET, ""),
             Body::Retention(_) => (RETENTION_SNIPPET, ""),
+            Body::ContactCard(card) => (card.profile.display_name.as_str(), CONTACT_SNIPPET_PREFIX),
             other => (
                 other
                     .text()
@@ -478,6 +487,11 @@ impl Body {
                     && data.len() <= MAX_FILE_BYTES
             }
             Body::Call(_) | Body::Retention(_) => true,
+            Body::ContactCard(card) => {
+                crate::identity::is_valid_display_name(&card.profile.display_name)
+                    && card.profile.devices.verify()
+                    && card.intro.verify()
+            }
         }
     }
 }

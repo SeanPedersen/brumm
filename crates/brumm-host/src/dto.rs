@@ -672,6 +672,7 @@ mod tests {
             system: false,
             call: None,
             retention: None,
+            contact: None,
         };
         let json = serde_json::to_value(Message::from(&view)).unwrap();
         assert_eq!(

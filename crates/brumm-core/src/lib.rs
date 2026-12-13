@@ -13,6 +13,7 @@ pub mod crypto;
 mod e2ee;
 pub mod group;
 pub mod identity;
+pub mod intro;
 pub mod invite;
 pub mod link;
 pub mod mailbox;

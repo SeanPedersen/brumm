@@ -306,6 +306,7 @@ mod tests {
             system: false,
             call: None,
             retention: None,
+            contact: None,
         }
     }
 

@@ -8,8 +8,8 @@ use iroh::SecretKey;
 use super::{Me, Node, next_seq, profile_view};
 use crate::{
     api::{
-        AttachmentView, Command, ConversationId, DeliveryStatus, Direction, Event, MessageView,
-        ReactionsView,
+        AttachmentView, Command, ContactCardView, ConversationId, DeliveryStatus, Direction, Event,
+        MessageView, ReactionsView,
     },
     clock::now_ms,
     e2ee::DeviceCrypto,
@@ -45,6 +45,13 @@ impl Node {
             Command::CreateInvite => self.create_invite(),
             Command::AcceptInvite { link } => self.accept_invite(&link),
             Command::CancelPendingContact { user_key } => self.cancel_pending_contact(&user_key),
+            Command::ShareContact {
+                conversation,
+                contact,
+            } => self.share_contact(conversation, contact),
+            Command::RequestContact { conversation, id } => self.request_contact(conversation, id),
+            Command::AcceptContactRequest { user_key } => self.accept_contact_request(&user_key),
+            Command::DeclineContactRequest { user_key } => self.decline_contact_request(&user_key),
             Command::LinkDevice { link } => self.link_device(&link),
             Command::RemoveDevice { device_id } => self.remove_device(device_id),
             Command::LoadConversation {
@@ -329,7 +336,7 @@ impl Node {
     }
 
     /// A caller-chosen `id` that is already stored or deleted is a retry: nothing happens.
-    fn send_any(
+    pub(super) fn send_any(
         &mut self,
         conversation: ConversationId,
         body: Body,
@@ -653,7 +660,7 @@ pub(super) fn message_view(
     };
     let (text, attachment) = match &message.body {
         Body::Text(text) | Body::Reply { text, .. } => (text.clone(), None),
-        Body::Call(_) | Body::Retention(_) => (String::new(), None),
+        Body::Call(_) | Body::Retention(_) | Body::ContactCard(_) => (String::new(), None),
         Body::File { name, data } => (
             String::new(),
             Some(AttachmentView {
@@ -675,6 +682,10 @@ pub(super) fn message_view(
         reply: None,
         sender: None,
         system: retention.is_some(),
+        contact: match &message.body {
+            Body::ContactCard(card) => Some(ContactCardView::of(card)),
+            _ => None,
+        },
         call: match message.body {
             Body::Call(outcome) => Some(outcome),
             _ => None,

@@ -122,6 +122,7 @@ mod tests {
             system,
             call: None,
             retention: None,
+            contact: None,
         }
     }
 

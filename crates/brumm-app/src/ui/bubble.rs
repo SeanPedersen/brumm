@@ -104,6 +104,8 @@ pub enum Action {
     Delete,
     /// Play, pause, seek or change the speed of a voice message.
     Voice(VoiceAction),
+    /// A tap on a contact card.
+    OpenCard,
 }
 
 /// Result of laying out one bubble.
@@ -127,6 +129,8 @@ pub struct Inputs<'a> {
     pub line_starts: &'a [u32],
     /// Set for a voice message that can be played here; otherwise it shows as a file card.
     pub voice: Option<VoiceView>,
+    /// For a contact card: the line under the name (its status).
+    pub card_line: Option<&'a str>,
 }
 
 enum Content<'a> {
@@ -265,6 +269,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
             doc.as_deref(),
             inputs.attachment,
             inputs.voice.clone(),
+            inputs.card_line,
             max_inner_width,
         ))
     } else {
@@ -419,7 +424,11 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
                 .zip(response.interact_pointer_pos())
                 .is_some_and(|(card, pos)| card.contains(pos));
             if on_card && plain_click && !inputs.selection_mode {
-                actions.push(Action::SaveAs);
+                actions.push(if message.contact.is_some() {
+                    Action::OpenCard
+                } else {
+                    Action::SaveAs
+                });
             }
         }
     }
@@ -502,8 +511,12 @@ fn measure_content<'a>(
     doc: Option<&markdown::Doc>,
     loaded: Option<&'a LoadedAttachment>,
     voice: Option<VoiceView>,
+    card_line: Option<&str>,
     max_inner_width: f32,
 ) -> Content<'a> {
+    if let (Some(card), Some(line)) = (&message.contact, card_line) {
+        return card_content(ui, &card.display_name, line);
+    }
     let Some(attachment) = message.attachment.as_ref() else {
         note_shaped(message.text.len());
         if let Some(doc) = doc {
@@ -531,13 +544,22 @@ fn measure_content<'a>(
             uri: crate::state::attachment_uri(&message.id),
         };
     }
+    card_content(
+        ui,
+        &truncate_name(&attachment.name),
+        &files::format_size(attachment.size),
+    )
+}
+
+/// A card: a name over a muted line (a file's size, a contact's status).
+fn card_content<'a>(ui: &egui::Ui, name: &str, line: &str) -> Content<'a> {
     let name = ui.painter().layout_no_wrap(
-        truncate_name(&attachment.name),
+        name.to_owned(),
         FontId::proportional(CARD_NAME_FONT_SIZE),
         theme::TEXT,
     );
     let size = ui.painter().layout_no_wrap(
-        files::format_size(attachment.size),
+        line.to_owned(),
         FontId::proportional(META_FONT_SIZE),
         theme::MUTED_TEXT,
     );
@@ -1467,6 +1489,7 @@ mod tests {
             system: false,
             call: None,
             retention: None,
+            contact: None,
         }
     }
 
@@ -1487,6 +1510,7 @@ mod tests {
                     selected: false,
                     line_starts: &[],
                     voice: None,
+                    card_line: None,
                 };
                 height = show(ui, message, &inputs).row.height();
             },

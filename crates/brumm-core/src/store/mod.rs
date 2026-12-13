@@ -19,8 +19,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     api::{
-        AttachmentView, ContactView, ConversationPreview, DeliveryStatus, Direction, MessageView,
-        ReactionsView, SenderView, Trust,
+        AttachmentView, ContactCardView, ContactView, ConversationPreview, DeliveryStatus,
+        Direction, MessageView, ReactionsView, SenderView, Trust,
     },
     conversation::{self, ConversationId},
     crypto::Sealed,
@@ -32,8 +32,9 @@ use crate::{
 };
 
 pub use groups::EpochRow;
+pub use invites::{ContactRequestRow, HelloTarget};
 
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
@@ -42,7 +43,7 @@ const SCHEMA_VERSION: i64 = 21;
 /// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 re-encodes group states;
 /// v18 adds `retention_choices` and `group_retention`, see [`retention`]; v19 adds
 /// [`SEEN_PENDING_COLUMNS`]; v20 adds `pinned`, see [`pinned`]; v21 adds `pending_hellos`, see
-/// [`invites`]).
+/// [`invites`]; v22 re-keys it by target and adds `contact_requests`).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -332,6 +333,9 @@ impl Store {
             tx.execute_batch(groups::GROUP_SCHEMA)?;
             tx.execute_batch(retention::RETENTION_SCHEMA)?;
             tx.execute_batch(pinned::PINNED_SCHEMA)?;
+            if version == invites::V21_SCHEMA_VERSION {
+                tx.execute_batch(invites::V21_PENDING_HELLOS)?;
+            }
             tx.execute_batch(invites::INVITES_SCHEMA)?;
             if version < retention::GROUP_RETENTION_SCHEMA_VERSION {
                 retention::upgrade_group_states(&tx)?;
@@ -1801,6 +1805,7 @@ fn contact_from_row(row: &rusqlite::Row) -> rusqlite::Result<ContactView> {
 fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
     let blob: &[u8] = row.get_ref(3)?.as_blob()?;
     let mut retention = None;
+    let mut contact = None;
     let (text, attachment, call) = match file_head(blob) {
         Some((name, size)) => (String::new(), Some(AttachmentView { name, size }), None),
         None => match body_from_blob(row, 3)? {
@@ -1816,6 +1821,10 @@ fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
             Body::Call(outcome) => (String::new(), None, Some(outcome)),
             Body::Retention(setting) => {
                 retention = Some(setting);
+                (String::new(), None, None)
+            }
+            Body::ContactCard(card) => {
+                contact = Some(ContactCardView::of(&card));
                 (String::new(), None, None)
             }
         },
@@ -1846,6 +1855,7 @@ fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         system,
         call,
         retention,
+        contact,
     })
 }
 

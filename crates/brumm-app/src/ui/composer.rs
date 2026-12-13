@@ -55,6 +55,8 @@ pub struct Composer<'a> {
     pub voice: Option<&'a mut VoiceUi>,
     /// A call holds the microphone: recording is refused.
     pub call_active: bool,
+    /// A 1:1 chat: the attach button also offers to share a contact.
+    pub can_share_contact: bool,
 }
 
 pub struct Output {
@@ -62,6 +64,8 @@ pub struct Output {
     pub had_focus: bool,
     /// ↑ started an edit of this message: the chat scrolls to it.
     pub edit_started: Option<MessageId>,
+    /// "Contact…" was chosen in the attach menu.
+    pub share_contact: bool,
 }
 
 pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) -> Output {
@@ -75,6 +79,7 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
         last_own_text,
         voice,
         call_active,
+        can_share_contact,
     } = composer;
     let input_id = ui.make_persistent_id(("composer", conversation));
     let had_focus = ui.memory(|memory| memory.has_focus(input_id));
@@ -155,10 +160,25 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
     let shows_mic =
         VoiceUi::SUPPORTED && (recording || (draft.trim().is_empty() && editing.is_none()));
     let mut send_clicked = false;
+    let mut share_contact = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = ATTACH_GAP;
-        if !recording && attach_button(ui) {
-            dialogs.pick_attachment(ui.ctx(), conversation);
+        if !recording {
+            let attach = attach_button(ui);
+            if !can_share_contact {
+                if attach.clicked() {
+                    dialogs.pick_attachment(ui.ctx(), conversation);
+                }
+            } else {
+                egui::Popup::menu(&attach).show(|ui| {
+                    if ui.button("File or photo…").clicked() {
+                        dialogs.pick_attachment(ui.ctx(), conversation);
+                    }
+                    if ui.button("Contact…").clicked() {
+                        share_contact = true;
+                    }
+                });
+            }
         }
         // Right-to-left: the send button takes its space first, the pill fills the rest. A
         // hand-computed width would overflow and fight the sidebar resize.
@@ -219,6 +239,7 @@ pub fn show(ui: &mut egui::Ui, composer: Composer, commands: &mut Vec<Command>) 
     Output {
         had_focus,
         edit_started,
+        share_contact,
     }
 }
 
@@ -387,7 +408,7 @@ fn paste_menu(response: &egui::Response, input_id: egui::Id) {
 }
 
 /// Paperclip button: narrow, but as tall as the input pill so the icon is centered on it.
-fn attach_button(ui: &mut egui::Ui) -> bool {
+fn attach_button(ui: &mut egui::Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ATTACH_BUTTON_WIDTH, PILL_MIN_HEIGHT),
         Sense::click(),
@@ -402,7 +423,7 @@ fn attach_button(ui: &mut egui::Ui) -> bool {
         Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE)),
         color,
     );
-    response.on_hover_text("Send a file").clicked()
+    response.on_hover_text("Send a file or a contact")
 }
 
 /// The core refuses empty or over-limit text; checking first keeps the draft instead of losing it.
@@ -504,6 +525,7 @@ mod tests {
                             last_own_text: None,
                             voice: None,
                             call_active: false,
+                            can_share_contact: false,
                         };
                         show(ui, composer, &mut commands);
                         height = ui.min_rect().height();

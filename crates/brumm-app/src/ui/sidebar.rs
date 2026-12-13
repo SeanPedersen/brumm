@@ -14,6 +14,8 @@ use crate::{
 };
 
 const ROW_PADDING: f32 = 12.0;
+/// Marks a shared contact in the chat list's preview line.
+const CONTACT_PREVIEW_PREFIX: &str = "👤 ";
 /// Inset of the search row from the sidebar edge.
 const TOP_BAR_PAD_X: i8 = 4;
 const TOP_BAR_PAD_Y: i8 = 8;
@@ -73,7 +75,7 @@ pub fn show(
             if welcome::is_due(
                 state.contacts.len(),
                 state.groups.len(),
-                state.pending_contacts.len(),
+                state.pending_contacts.len() + state.contact_requests.len(),
             ) && view.search.is_empty()
             {
                 welcome::show(ui, &mut view.add_contact);
@@ -720,7 +722,13 @@ fn preview_text(last: Option<&MessageView>) -> String {
             .snippet();
             snippet.as_str()
         }
-        None => message.text.lines().next().unwrap_or_default(),
+        None => match &message.contact {
+            Some(card) => {
+                snippet = format!("{CONTACT_PREVIEW_PREFIX}{}", card.display_name);
+                snippet.as_str()
+            }
+            None => message.text.lines().next().unwrap_or_default(),
+        },
     };
     if message.system {
         return first_line.to_owned();
@@ -957,6 +965,7 @@ mod tests {
                 system: false,
                 call: None,
                 retention: None,
+                contact: None,
             }],
         );
         let mut view = ViewState {

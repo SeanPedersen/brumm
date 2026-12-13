@@ -87,7 +87,9 @@ traversal fallback and offline delivery depend on third-party servers that can s
 content. If those go down, devices that are online together and know each other's addresses still
 connect directly.
 
-Planned: contact introductions, stickers, native mobile apps,
+Contacts can be shared in a chat as cards; the person introduced decides whether to connect.
+
+Planned: stickers, native mobile apps,
 Bluetooth/Wi‑Fi mesh. See [SPEC.md](SPEC.md) for the full design and milestones.
 
 ## Run

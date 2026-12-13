@@ -17,7 +17,7 @@ use crate::{
     clock::now_ms,
     crypto::{self, Sealed},
     identity::{DeviceList, UserKey},
-    mailbox::{self, MailboxDelivery},
+    mailbox::{self, LetterKind, MailboxDelivery},
     store::{PendingEnvelope, SeenCiphertext},
     transport::InboundRequest,
     wire::{
@@ -56,19 +56,27 @@ impl Node {
             }
             Frame::GroupLog(request) => self.serve_group_log(from, request),
             Frame::BlobGet { hash, offset, len } => self.serve_blob(from, hash, offset, len),
+            Frame::Introduce { sealed } => {
+                self.receive_request(from, &sealed)?;
+                Ok(Reply::RequestReceived)
+            }
         }
     }
 
     pub(super) fn receive_letter(&mut self, letter: MailboxDelivery) -> Result<()> {
         let posted_at_secs = mailbox::letter_mark_secs(letter.posted_at_secs, now_ms());
         self.store.advance_mailbox_since(posted_at_secs)?;
-        if let Some(invite_secret) = letter.invite_secret {
-            return self.receive_hello_letter(
-                letter.from,
-                invite_secret,
-                &letter.sealed,
-                letter.posted_at_secs,
-            );
+        match letter.kind {
+            LetterKind::Hello(invite_secret) => {
+                return self.receive_hello_letter(
+                    letter.from,
+                    invite_secret,
+                    &letter.sealed,
+                    letter.posted_at_secs,
+                );
+            }
+            LetterKind::Introduce => return self.receive_request(letter.from, &letter.sealed),
+            LetterKind::Envelope => {}
         }
         let processed = match self.receive_sealed(letter.from, &letter.sealed, Via::Mailbox) {
             Ok(processed) => processed,
@@ -186,7 +194,7 @@ impl Node {
         let Payload::HelloAck(profile) = envelope.payload else {
             return Ok(try_later);
         };
-        self.complete_invite(&pending.invite, session, &profile)?;
+        self.complete_hello(&pending.target, session, &profile)?;
         self.store.ciphertext_processed(&hash)?;
         self.retry_pending_envelopes()?;
         Ok(Processed {
@@ -500,6 +508,7 @@ impl Node {
                 .upsert_contact(&profile, Trust::Verified, record.added_at_ms)?;
         self.forget_devices(&removed)?;
         self.events.emit(Event::ContactAdded(contact));
+        self.settle_contact_request(&profile.user_key())?;
         Ok(true)
     }
 

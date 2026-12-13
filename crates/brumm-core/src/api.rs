@@ -256,6 +256,23 @@ pub enum Command {
     CancelPendingContact {
         user_key: UserKey,
     },
+    /// Shares our contact `contact` in the 1:1 chat `conversation` (a contact card, SPEC.md §5.2).
+    ShareContact {
+        conversation: ConversationId,
+        contact: UserKey,
+    },
+    /// Asks the person on the contact card `id` in `conversation` to become our contact.
+    /// Answered with [`Event::PendingContacts`]; [`Event::ContactAdded`] once they accept.
+    RequestContact {
+        conversation: ConversationId,
+        id: MessageId,
+    },
+    AcceptContactRequest {
+        user_key: UserKey,
+    },
+    DeclineContactRequest {
+        user_key: UserKey,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +434,9 @@ pub enum Event {
     /// Invites we accepted whose inviter has not answered yet, oldest first (replaces the
     /// previous list). Sent right after [`Event::Ready`] and whenever it changes.
     PendingContacts(Vec<PendingContactView>),
+    /// Contact requests through an introduction, waiting for Accept or Decline, oldest first
+    /// (replaces the previous list). Sent right after [`Event::Ready`] and whenever it changes.
+    ContactRequests(Vec<ContactRequestView>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,14 +557,18 @@ pub struct ContactView {
     pub added_at_ms: u64,
 }
 
-/// An inviter we are waiting for: it gets our Hello once it is online.
+/// Someone we are waiting for: an inviter (until it is online) or the subject of a contact
+/// request (until it accepts).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingContactView {
     pub user_key: UserKey,
     pub display_name: String,
     pub since_ms: u64,
-    /// The Hello waits in the inviter's mailbox (it was offline); `false` while still trying.
+    /// Handed over: the Hello waits in a mailbox, or the request for the user's decision;
+    /// `false` while still trying.
     pub posted: bool,
+    /// A contact request with a card (it waits for Accept), else an invite we accepted.
+    pub request: bool,
 }
 
 /// The current call, as the UI shows it.
@@ -580,6 +604,41 @@ pub struct MessageView {
     pub call: Option<CallOutcome>,
     /// A line about a new disappearing-message setting (`text` is empty, `system` is set).
     pub retention: Option<Retention>,
+    /// A shared contact (`text` is empty).
+    pub contact: Option<ContactCardView>,
+}
+
+/// Someone a contact introduced us to, asking to become our contact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactRequestView {
+    pub user_key: UserKey,
+    pub display_name: String,
+    pub fingerprint: String,
+    /// Our contact who introduced them.
+    pub introducer_name: String,
+    pub received_at_ms: u64,
+}
+
+/// A contact card in a chat, as the UI shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactCardView {
+    pub user_key: UserKey,
+    pub display_name: String,
+    pub fingerprint: String,
+    /// Whom the sender introduced: only that user can send a request with the card.
+    pub introducee: UserKey,
+}
+
+impl ContactCardView {
+    pub fn of(card: &crate::intro::ContactCard) -> Self {
+        let user_key = card.profile.user_key();
+        Self {
+            user_key,
+            display_name: card.profile.display_name.clone(),
+            fingerprint: crate::identity::fingerprint(&user_key),
+            introducee: card.intro.introducee,
+        }
+    }
 }
 
 /// The quote above a reply. It follows the original: an edit shows up here, a deleted original

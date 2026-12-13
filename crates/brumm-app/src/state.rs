@@ -14,9 +14,9 @@ use std::{
 
 use brumm_core::{
     api::{
-        CallView, Command, ContactView, ConversationId, DeviceView, Event, GroupId,
-        GroupInvitationView, GroupView, MemberView, MessageView, PendingContactView, ProfileView,
-        Retention, RetentionView, Trust,
+        CallView, Command, ContactRequestView, ContactView, ConversationId, DeviceView, Event,
+        GroupId, GroupInvitationView, GroupView, MemberView, MessageView, PendingContactView,
+        ProfileView, Retention, RetentionView, Trust,
     },
     identity::UserKey,
     wire::MessageId,
@@ -108,6 +108,8 @@ pub struct AppState {
     pub invite_link: Option<String>,
     /// Inviters whose invite we accepted, still to answer (oldest first).
     pub pending_contacts: Vec<PendingContactView>,
+    /// Contact requests through an introduction, waiting for Accept or Decline.
+    pub contact_requests: Vec<ContactRequestView>,
     /// Shown while this fresh device waits to be linked.
     pub link_ticket: Option<String>,
     pub devices: Vec<DeviceView>,
@@ -584,6 +586,7 @@ impl AppState {
                 }
                 self.pending_contacts = pending;
             }
+            Event::ContactRequests(requests) => self.contact_requests = requests,
             Event::GroupInvitations(invitations) => self.invitations = invitations,
             Event::CallChanged(call) => self.call = Some(call),
             Event::Members {
@@ -811,6 +814,7 @@ mod tests {
             system: false,
             call: None,
             retention: None,
+            contact: None,
         }
     }
 

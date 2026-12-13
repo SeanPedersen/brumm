@@ -136,6 +136,9 @@ impl Node {
             Body::Text(_) | Body::Reply { .. } | Body::Call(_) | Body::Retention(_) => {
                 GroupPayload::Chat(message.clone())
             }
+            Body::ContactCard(_) => {
+                anyhow::bail!("a contact card is shared with one person, not a group")
+            }
             Body::File { name, data } => {
                 let key = random_secret();
                 let ciphertext = seal_with_key(&key, FILE_AAD, &data);
