@@ -30,7 +30,7 @@ targets:
         ARCHS: arm64
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/Generated/aarch64-apple-ios-sim"
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/Generated/aarch64-apple-ios"
-        OTHER_LDFLAGS: "-lbrumm_app -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -framework Metal -framework QuartzCore -framework UIKit -framework CoreGraphics -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework Foundation -lresolv -lc++"
+        OTHER_LDFLAGS: "-lbrumm_app -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -framework Metal -framework QuartzCore -framework UIKit -framework CoreGraphics -framework CoreText -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework Foundation -lresolv -lc++"
   BrummEguiUITests:
     type: bundle.ui-testing
     platform: iOS

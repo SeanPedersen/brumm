@@ -52,7 +52,8 @@ CLI/daemon protocol: **crates/brumm-cli/protocol.md**. Deploy: `deploy/`.
 - Dialogs use `theme::dialog` and must fit a phone-sized screen (tests render at 360 × 740).
 - Closing the window must not wait for the shutdown drain: answer the close request, stop the core, close when it reports stopped.
 - Vendored patches (`vendor/egui-winit`, `vendor/eframe`, marked "brumm patch") are load-bearing: Wayland link opening, Ctrl+V file paste, iOS autocorrect context.
-- Emoji: the system color emoji font goes after text fonts and before discovered fallbacks.
+- Emoji: the system color emoji font goes after text fonts and before discovered fallbacks. iOS
+  draws them with CoreText instead (egui cannot decode Apple's `emjc` bitmaps).
 
 ## Startup & memory
 Target: window in ~100 ms, private memory in the tens of MB. Keep it that way.
@@ -66,7 +67,8 @@ Target: window in ~100 ms, private memory in the tens of MB. Keep it that way.
 - Shipping: `cargo build --profile dist`. `cargo build --release` is the fast local profile.
 
 ## Code conventions
-- Only use safe Rust.
+- Only use safe Rust. Exceptions, both iOS only: the C entry point (`ios_entry.rs`) and CoreText
+  emoji (`ui/apple_emoji.rs`). A new `unsafe` needs the user's OK; none may parse network bytes.
 - Names for constants, no magic numbers. Module doc comment at the top of every file.
 - Rust 2024. Keep modules small and single-purpose; pure logic separate from I/O.
 - Tests mirror the layers: pure unit tests, local e2e through the `TestNode` harness (in-memory Nostr relay), ignored internet tests for real networks.

@@ -68,6 +68,30 @@ eframe = { workspace = true, default-features = false, features = [
 ] }
 
 # Browser build (#2): egui on a canvas; the core runs in the brumm-worker Web Worker.
+# CoreText emoji on iOS (`ui/apple_emoji.rs`); declared for macOS too so its tests run there.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFAttributedString",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CTFont",
+    "CTLine",
+    "CTStringAttributes",
+    "objc2-core-graphics",
+] }
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 eframe = { workspace = true, default-features = false, features = ["default_fonts", "glow"] }
 tokio = { workspace = true, features = ["sync"] }

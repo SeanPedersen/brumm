@@ -37,7 +37,9 @@ ships its own end-to-end encryption) and add yourself as an internal tester.
 - Keyboard: winit `UIKeyInput` only (no IME composition, autocorrect, predictive text, or accessory bar). The keyboard frame is observed via `UIKeyboardWillChangeFrame/WillHide` (`vendor/egui-winit/src/safe_area.rs`, "brumm patch") and replaces the bottom safe-area inset, so the composer rises (instant jump, no animation). Scroll-stick-to-bottom while the composer rises is unverified with a non-empty chat.
 - Clipboard: egui text copy/paste via `UIPasteboard.general` (patched `vendor/egui-winit` clipboard); no file/image paste. No file picker (stub returns "cancelled").
 - VoiceOver: accesskit is compiled in but unverified on iOS.
-- Audio: brumm-audio (cpal/CoreAudio) compiles; no `AVAudioSession` setup, so calls and voice messages are untested.
+- Audio: `Host/AudioSession.swift` sets up the session. Calls are untested and have no echo
+  cancellation (use headphones); the phone's microphone is used even with Bluetooth headphones; calls
+  stop when the app is in the background.
 - Window size persistence, log file and shutdown drain code run unchanged but mean little on iOS (no close event; backgrounding is not handled).
 - No push, no background execution.
 

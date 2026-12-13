@@ -40,6 +40,11 @@ impl BrummApp {
         // After the text fonts, before any sans-serif fallback that also has emoji outlines.
         cc.egui_ctx
             .add_font_provider(std::sync::Arc::new(ui::emoji_font::ColorEmojiFont::new()));
+        // iOS: its emoji font needs CoreText.
+        #[cfg(target_os = "ios")]
+        for rasterizer in ui::apple_emoji::rasterizers() {
+            cc.egui_ctx.add_glyph_rasterizer(rasterizer);
+        }
         egui_extras::install_image_loaders(&cc.egui_ctx);
         Self {
             core,

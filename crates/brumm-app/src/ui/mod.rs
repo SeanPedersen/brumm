@@ -12,6 +12,8 @@ pub mod devices;
 pub mod editing;
 pub mod emoji;
 pub mod emoji_font;
+#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+pub mod apple_emoji;
 pub mod errors;
 pub mod files;
 pub mod group_info;
