@@ -1,4 +1,4 @@
-//! Browser page lifecycle. When the tab comes back to the foreground, is restored from the
+//! App lifecycle. In the browser, when the tab comes back to the foreground, is restored from the
 //! back-forward cache, gets the network back, and every few minutes while visible:
 //!
 //! - the app sends [`brumm_core::api::Command::Resume`]: a browser cannot ping its WebSockets,
@@ -7,7 +7,8 @@
 //! - a tab whose build differs from the deployed `version.txt` reloads itself, since an old
 //!   worker cannot read what newer clients send.
 //!
-//! On the desktop there is nothing to do: native relay connections are pinged.
+//! Natively the app sends `Resume` when the OS resumes it (iOS: back from the background, via
+//! the vendored eframe's `take_resumed`): the suspension may have killed the sockets.
 
 #[cfg(target_family = "wasm")]
 mod imp {
@@ -134,7 +135,7 @@ mod imp {
 #[cfg(not(target_family = "wasm"))]
 mod imp {
     pub fn take_resumed() -> bool {
-        false
+        eframe::take_resumed()
     }
 }
 

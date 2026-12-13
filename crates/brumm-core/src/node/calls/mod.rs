@@ -317,7 +317,7 @@ impl Node {
         let call = signal.call();
         let is_offer = matches!(signal, CallSignal::Offer { .. });
         #[cfg(not(target_family = "wasm"))]
-        let alert = (is_offer && entry.label.eq_ignore_ascii_case("ios"))
+        let alert = (is_offer && super::delivery::wakes_by_push(&entry))
             .then(|| {
                 self.call_alert(&entry.mailbox.inbox_key, &call)
                     .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))

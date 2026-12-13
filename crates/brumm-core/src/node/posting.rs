@@ -109,9 +109,7 @@ impl Node {
             return Ok(());
         };
         #[cfg(not(target_family = "wasm"))]
-        let alert = entry
-            .label
-            .eq_ignore_ascii_case("ios")
+        let alert = super::delivery::wakes_by_push(&entry)
             .then(|| {
                 self.mailbox_alert(&device, &envelope_id, &entry.mailbox.inbox_key)
                     .inspect_err(|error| tracing::debug!(%error, "could not prepare push alert"))

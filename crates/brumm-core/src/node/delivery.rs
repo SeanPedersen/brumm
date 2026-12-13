@@ -9,7 +9,9 @@
 //!
 //! If a device is unreachable, the same ciphertext is posted once to its Nostr mailbox
 //! (status `Sent`). The recipient later answers with a `Payload::Receipt`, which counts as the
-//! ack. Direct retries continue meanwhile; duplicates are re-acked by the receiver.
+//! ack. Direct retries continue meanwhile; duplicates are re-acked by the receiver. A phone
+//! woken by push does not wait for the direct attempt to fail (seconds): its letter goes to the
+//! mailbox, with the push alert, as soon as no ack came within [`PUSH_DEVICE_DIRECT_GRACE`].
 //!
 //! The outbox is sent in queue order with a few envelopes in flight per device, so priorities
 //! set by the enqueue order hold (history sync sends the most recent chat first).
@@ -37,6 +39,16 @@ use crate::{
 /// Envelopes sent to one device at once. Small enough that the first chats of a history sync
 /// arrive first, large enough that a big file does not hold up everything behind it.
 const MAX_IN_FLIGHT_PER_DEVICE: usize = 2;
+/// How long a phone woken by push gets to ack directly before its letter goes to the mailbox.
+/// An awake phone acks well within it; a sleeping one would take a connect timeout to fail.
+const PUSH_DEVICE_DIRECT_GRACE: Duration = Duration::from_secs(2);
+/// The device label of a phone that sleeps in the background and is woken by push alerts.
+const PUSH_DEVICE_LABEL: &str = "ios";
+
+/// Whether `entry` is woken by push alerts (and should get its letters by mailbox quickly).
+pub(super) fn wakes_by_push(entry: &DeviceEntry) -> bool {
+    entry.label.eq_ignore_ascii_case(PUSH_DEVICE_LABEL)
+}
 /// Refusals in a row after which an envelope is stalled (see the module doc).
 pub(super) const STALLED_AFTER_REFUSALS: u32 = 3;
 /// Longest wait between two attempts at a refused envelope.
@@ -70,6 +82,7 @@ impl Node {
         };
         for entry in self.store.devices_of(user)? {
             self.enqueue_sealed(&entry, &envelope, chat, false)?;
+            self.mailbox_unless_acked_soon(&entry, envelope_id);
         }
         Ok(())
     }
@@ -99,8 +112,27 @@ impl Node {
             // direct attempt. Native builds drain on exit and avoid the extra relay traffic.
             #[cfg(target_family = "wasm")]
             self.post_to_mailbox(entry.device_id(), envelope.id)?;
+            #[cfg(not(target_family = "wasm"))]
+            self.mailbox_unless_acked_soon(entry, envelope.id);
         }
         Ok(())
+    }
+
+    /// For a phone woken by push: posts the envelope to its mailbox (with the alert) unless the
+    /// direct attempt acks within [`PUSH_DEVICE_DIRECT_GRACE`].
+    fn mailbox_unless_acked_soon(&self, entry: &DeviceEntry, envelope_id: EnvelopeId) {
+        if !wakes_by_push(entry) {
+            return;
+        }
+        let device = entry.device_id();
+        let outcomes = self.outcomes_tx.clone();
+        n0_future::task::spawn(async move {
+            n0_future::time::sleep(PUSH_DEVICE_DIRECT_GRACE).await;
+            let _ = outcomes.send(Outcome::DirectGraceOver {
+                device,
+                envelope_id,
+            });
+        });
     }
 
     /// Queues `payload` for one device; returns its envelope id.

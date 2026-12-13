@@ -313,6 +313,8 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         profiling::scope!("Event::Resumed");
+        // brumm patch: see `lifecycle`.
+        super::lifecycle::note_resumed();
 
         // Nb: Make sure this guard is dropped after this function returns.
         event_loop_context::with_event_loop_context(event_loop, move || {

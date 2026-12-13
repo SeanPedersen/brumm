@@ -242,6 +242,11 @@ enum Outcome {
         envelope_id: EnvelopeId,
         result: Result<()>,
     },
+    /// A phone woken by push had its chance to ack an envelope directly.
+    DirectGraceOver {
+        device: EndpointId,
+        envelope_id: EnvelopeId,
+    },
     /// Reply to an envelope sent without the outbox ([`Node::send_direct`]).
     Direct {
         device: EndpointId,
@@ -674,6 +679,11 @@ impl Node {
                 envelope_id,
                 result,
             } => self.finish_mailboxing(device, envelope_id, result),
+            // A no-op once acked (dequeued) or already mailboxed.
+            Outcome::DirectGraceOver {
+                device,
+                envelope_id,
+            } => self.post_to_mailbox(device, envelope_id),
             Outcome::Direct {
                 device,
                 sealed_at_ms,
