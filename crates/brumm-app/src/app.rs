@@ -27,6 +27,8 @@ pub struct BrummApp {
     sound: ui::sound::SoundUi,
     /// Voice message recorder and player (shares the sound settings' devices).
     voice: ui::voice::VoiceUi,
+    #[cfg(target_os = "ios")]
+    push: crate::ios_push::PushRegistration,
 }
 
 impl BrummApp {
@@ -63,6 +65,8 @@ impl BrummApp {
             sound: ui::sound::SoundUi::new(sound),
             #[cfg(target_family = "wasm")]
             sound: ui::sound::SoundUi,
+            #[cfg(target_os = "ios")]
+            push: Default::default(),
         }
     }
 }
@@ -83,6 +87,10 @@ impl eframe::App for BrummApp {
                 brumm_core::api::Event::LoggedOut => {
                     self.view = ui::ViewState::default();
                     self.voice.reset();
+                    #[cfg(target_os = "ios")]
+                    {
+                        self.push = Default::default();
+                    }
                 }
                 _ => {}
             }
@@ -90,6 +98,13 @@ impl eframe::App for BrummApp {
         }
         if crate::page::take_resumed() {
             self.core.send(Command::Resume);
+        }
+        #[cfg(target_os = "ios")]
+        if let Some(command) = self
+            .push
+            .poll(self.state.profile.is_some(), std::time::Instant::now())
+        {
+            self.core.send(command);
         }
         while let Some(job) = self.state.take_pending_preview() {
             self.previews.submit(

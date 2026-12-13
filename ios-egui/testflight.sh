@@ -22,6 +22,15 @@ xcodebuild archive -quiet -project ios-egui/BrummEgui.xcodeproj -scheme BrummEgu
     -configuration Release -destination 'generic/platform=iOS' -derivedDataPath $build_dir \
     -archivePath $archive CURRENT_PROJECT_VERSION=$build_number CODE_SIGNING_ALLOWED=NO
 print "Archived build $build_number: $archive"
+
+# Export signs with the entitlements of the archived app's signature, and an unsigned archive has
+# none (push would get no token). An ad-hoc signature carries them without a profile or device.
+aps=$(xcodebuild -showBuildSettings -project ios-egui/BrummEgui.xcodeproj -target BrummEgui \
+    -configuration Release -sdk iphoneos 2>/dev/null | awk '$1 == "BRUMM_APS_ENVIRONMENT" { print $3 }')
+entitlements=$build_dir/Brumm.entitlements
+sed "s/\$(BRUMM_APS_ENVIRONMENT)/$aps/" ios-egui/Host/Brumm.entitlements > $entitlements
+codesign --force --sign - --entitlements $entitlements --generate-entitlement-der \
+    $archive/Products/Applications/Brumm.app
 [[ $mode == upload ]] || exit 0
 
 team=$(awk '$1 == "DEVELOPMENT_TEAM:" { print $2 }' ios-egui/project.yml)

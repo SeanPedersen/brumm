@@ -10,6 +10,7 @@ mod bridge;
 mod closing;
 mod history;
 mod ios_entry;
+mod ios_push;
 mod logging;
 mod page;
 mod preview;

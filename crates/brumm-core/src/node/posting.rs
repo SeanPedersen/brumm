@@ -127,17 +127,17 @@ impl Node {
         n0_future::task::spawn(async move {
             let result = mailbox.post(&entry.mailbox, from, item.sealed).await;
             #[cfg(not(target_family = "wasm"))]
-            if result.is_ok()
-                && let Some((gateway, event)) = alert
-                && let Err(error) = gateway.post(event).await
-            {
-                tracing::debug!(%error, "could not request push alert");
-            }
+            let alert = alert.filter(|_| result.is_ok());
             let _ = outcomes.send(Outcome::Mailboxed {
                 device,
                 envelope_id,
                 result,
             });
+            // After the outcome, so a slow gateway holds neither a post slot nor the status.
+            #[cfg(not(target_family = "wasm"))]
+            if let Some((gateway, event)) = alert {
+                super::push::request(gateway, event, "request a push alert").await;
+            }
         });
         Ok(())
     }

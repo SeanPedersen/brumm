@@ -29,5 +29,11 @@
 	}
 
 	respond /health 200
+
+	# Push gateway (docker-compose.yml, profile push); 502 where it is not deployed.
+	handle /v1/push {
+		reverse_proxy push:8080
+	}
+
 	file_server
 }

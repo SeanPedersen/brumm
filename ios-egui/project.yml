@@ -27,10 +27,17 @@ targets:
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect directly to Brumm devices on your local network."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record voice messages and talk in calls."
         SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Host/Brumm-Bridging-Header.h"
+        # Simulator builds are unsigned and get no push token; TestFlight uses production APNs.
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Host/Brumm.entitlements
         ARCHS: arm64
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/Generated/aarch64-apple-ios-sim"
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/Generated/aarch64-apple-ios"
         OTHER_LDFLAGS: "-lbrumm_app -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -framework Metal -framework QuartzCore -framework UIKit -framework CoreGraphics -framework CoreText -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework Foundation -lresolv -lc++"
+      configs:
+        Debug:
+          BRUMM_APS_ENVIRONMENT: development
+        Release:
+          BRUMM_APS_ENVIRONMENT: production
   BrummEguiUITests:
     type: bundle.ui-testing
     platform: iOS

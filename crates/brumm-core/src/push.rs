@@ -2,7 +2,7 @@
 
 use std::{sync::LazyLock, time::Duration};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use nostr::event::FinalizeEvent;
 use nostr::prelude::{Event, EventBuilder, Keys, Kind, PublicKey, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -11,12 +11,15 @@ use url::Url;
 const REQUEST_KIND: Kind = Kind::Custom(26_641);
 const MAX_REQUEST_AGE: u64 = 120;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+/// An error instead of a panic: shipping builds abort on panic, and push is optional.
+static CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    // Without a process-wide provider reqwest panics; an earlier install wins, which is fine.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
         .build()
-        .expect("static push HTTP configuration")
+        .map_err(|error| error.to_string())
 });
 
 #[derive(Clone, Debug)]
@@ -92,7 +95,10 @@ impl Gateway {
     }
 
     pub async fn post(&self, event: Event) -> Result<()> {
-        CLIENT
+        let client = CLIENT
+            .as_ref()
+            .map_err(|error| anyhow!("push HTTP client unavailable: {error}"))?;
+        client
             .post(self.0.clone())
             .header("content-type", "application/json")
             .body(serde_json::to_vec(&event)?)
@@ -137,6 +143,21 @@ mod tests {
         assert!(other.verify(&event).is_err());
         event.content.push(' ');
         assert!(gateway.verify(&event).is_err());
+        Ok(())
+    }
+
+    /// Shipping builds abort on panic: a gateway that is down must only yield an error.
+    #[tokio::test]
+    async fn an_unreachable_gateway_is_an_error_not_a_panic() -> Result<()> {
+        let gateway = Gateway::new("https://127.0.0.1:1/v1/push")?;
+        let event = gateway.sign(
+            &Keys::generate(),
+            Operation::Register {
+                token: None,
+                allowed_senders: vec![],
+            },
+        )?;
+        assert!(gateway.post(event).await.is_err());
         Ok(())
     }
 }

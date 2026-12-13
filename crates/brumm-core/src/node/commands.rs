@@ -233,7 +233,7 @@ impl Node {
             Command::RefreshGroupKeys { group } => self.refresh_group_keys(&group),
             Command::Resume => self.resume(),
             #[cfg(not(target_family = "wasm"))]
-            Command::RegisterPush { token } => self.register_push(token).await,
+            Command::RegisterPush { token } => self.register_push(token),
             #[cfg(target_family = "wasm")]
             Command::RegisterPush { .. } => Ok(()),
         }

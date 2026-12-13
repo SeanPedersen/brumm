@@ -46,13 +46,28 @@ async fn main() -> Result<()> {
 }
 
 async fn handle(State(app): State<Arc<App>>, Json(event): Json<Event>) -> StatusCode {
-    let Ok(request) = app.gateway.verify(&event) else {
-        return StatusCode::UNAUTHORIZED;
+    let request = match app.gateway.verify(&event) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("refused request: {error}");
+            return StatusCode::UNAUTHORIZED;
+        }
     };
-    match apply(&app, event, request.operation, request.issued_ms).await {
+    // Operation and outcome only: no keys, tokens or hashes in the log.
+    let operation = match &request.operation {
+        Operation::Register { token: None, .. } => "unregister",
+        Operation::Register { .. } => "register",
+        Operation::Alert { .. } => "alert",
+    };
+    let status = match apply(&app, event, request.operation, request.issued_ms).await {
         Ok(status) => status,
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
-    }
+        Err(error) => {
+            eprintln!("{operation} failed: {error:#}");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    };
+    eprintln!("{operation} -> {}", status.as_u16());
+    status
 }
 
 async fn apply(

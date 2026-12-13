@@ -1,6 +1,9 @@
 //! Registers the current device and signals after a direct chat message is mailboxed.
+//!
+//! The gateway is optional: every request runs in a spawned task with a short timeout and a
+//! failure is only logged, so an unreachable gateway never delays or breaks delivery.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use nostr::prelude::{Event as SignedEvent, PublicKey};
 
 use super::Node;
@@ -11,11 +14,11 @@ use crate::{
 };
 
 impl Node {
-    pub(super) async fn register_push(&mut self, token: Option<String>) -> Result<()> {
-        let gateway = self
-            .push_gateway
-            .as_ref()
-            .context("Push gateway is not configured")?;
+    pub(super) fn register_push(&mut self, token: Option<String>) -> Result<()> {
+        let Some(gateway) = &self.push_gateway else {
+            tracing::debug!("no push gateway configured, registration skipped");
+            return Ok(());
+        };
         let me = self.active_me()?;
         let keys = inbox_keys(&me.device_secret);
         let mut allowed_senders = Vec::new();
@@ -34,7 +37,8 @@ impl Node {
                 allowed_senders,
             },
         )?;
-        gateway.post(event).await
+        n0_future::task::spawn(request(gateway.clone(), event, "register for push alerts"));
+        Ok(())
     }
 
     pub(super) fn mailbox_alert(
@@ -67,5 +71,12 @@ impl Node {
             },
         )?;
         Ok(Some((gateway.clone(), event)))
+    }
+}
+
+/// Sends one gateway request; a failure is logged, never surfaced.
+pub(super) async fn request(gateway: Gateway, event: SignedEvent, purpose: &'static str) {
+    if let Err(error) = gateway.post(event).await {
+        tracing::debug!(%error, "could not {purpose}");
     }
 }

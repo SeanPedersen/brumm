@@ -9,9 +9,33 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./web-dist:/srv/brumm:ro
     networks:
+      default: {}
       edge:
         aliases:
           - ${EDGE_ALIAS:-brumm-web}
+
+  # Optional APNs gateway (deploy/push.sh, PUSH.md): enabled by COMPOSE_PROFILES=push. Reached only
+  # through the web server's /v1/push route; its registrations stay in the push-data volume.
+  push:
+    profiles: [push]
+    build: ./push
+    image: localhost/brumm-push
+    restart: unless-stopped
+    environment:
+      BRUMM_PUSH_URL: ${PUSH_URL:-}
+      BRUMM_PUSH_DB: /data/registrations.db
+      BRUMM_PUSH_BIND: 0.0.0.0:8080
+      APNS_ENVIRONMENT: ${APNS_ENVIRONMENT:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_TOPIC: ${APNS_TOPIC:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_KEY_PATH: /run/secrets/apns.p8
+    volumes:
+      - push-data:/data
+      - ./secrets/apns.p8:/run/secrets/apns.p8:ro
+
+volumes:
+  push-data:
 
 networks:
   edge:

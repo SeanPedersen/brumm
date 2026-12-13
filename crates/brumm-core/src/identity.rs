@@ -230,6 +230,7 @@ pub fn default_device_label() -> String {
     }
     match label.as_str() {
         "Macos" => "macOS".to_owned(),
+        "Ios" => "iOS".to_owned(),
         _ => label,
     }
 }

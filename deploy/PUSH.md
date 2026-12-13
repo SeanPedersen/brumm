@@ -21,10 +21,16 @@ Set these variables in the service environment.
 
 Treat the database like credentials because it holds device tokens. Use a restrictive umask and keep the APNs key out of the repo.
 
+## Deploy next to the web client
+
+`deploy/push.sh` cross-builds the gateway in a container and runs it as the `push` service of `deploy/docker-compose.yml` on the web client's Docker host. The web server forwards `/v1/push` to it, so it shares the existing TLS proxy and hostname. Fill in the push block of `deploy/.env` (see `.env.example`); `APNS_KEY_FILE` is the local `.p8` path, copied to the host only. Add an IP request limit at the proxy (for example a Cloudflare rate-limiting rule on `/v1/push`). TestFlight and App Store builds use `APNS_ENVIRONMENT=production`.
+
 ## Test on a physical iPhone
 
-1. Enable Push Notifications on the Apple App ID and sign the iOS app for development. Build with `BRUMM_PUSH_URL=https://your-host/v1/push ios/build.sh device`.
-2. Run an updated desktop Brumm with the identical `BRUMM_PUSH_URL` in its process environment. Use a separate Brumm identity that is a contact of the iPhone. The gateway currently handles new direct chat messages only.
-3. On the iPhone, open Brumm, tap the bell, and allow notifications. After linking, reopen once with the contact and its current device list present. Lock the phone or quit Brumm.
+Apps get the gateway URL at build time: `crates/brumm-core/build.rs` takes `BRUMM_PUSH_URL` from the environment, else `PUSH_URL` from `deploy/.env`. A running app also honours `BRUMM_PUSH_URL` in its environment.
+
+1. Enable Push Notifications on the Apple App ID and sign the iOS app for development. Build with `ios-egui/build.sh device`.
+2. Run an updated desktop Brumm, for example `cargo run -- --profile <name>`. Use a separate Brumm identity that is a contact of the iPhone. The gateway currently handles new direct chat messages only.
+3. On the iPhone, open Brumm and allow notifications when asked (Settings → Notifications later). After linking, reopen once with the contact and its current device list present. Lock the phone or quit Brumm.
 4. Send a message from the desktop contact. Verify one generic alert appears, then tap it and verify Brumm syncs the message. Disable notifications in iOS Settings and verify reopening still syncs.
 5. For TestFlight, use the Release entitlement and a production APNs gateway. Repeat the test against that build.
