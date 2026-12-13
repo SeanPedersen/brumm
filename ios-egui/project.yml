@@ -19,6 +19,7 @@ targets:
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect directly to Brumm devices on your local network."
         SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Host/Brumm-Bridging-Header.h"
         ARCHS: arm64
