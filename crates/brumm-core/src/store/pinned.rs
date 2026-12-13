@@ -75,7 +75,10 @@ mod tests {
         let path = dir.join("brumm.db");
         let a = chat(3);
         Store::open(&path).unwrap().set_pinned(&a, true).unwrap();
-        assert_eq!(Store::open(&path).unwrap().pinned_set().unwrap(), HashSet::from([a]));
+        assert_eq!(
+            Store::open(&path).unwrap().pinned_set().unwrap(),
+            HashSet::from([a])
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -83,9 +83,15 @@ async fn the_shorter_wish_applies_to_both_sides_and_prunes() {
         ConversationId::Direct(alice_key),
     );
     let initial = chat(&mut alice, with_bob).await.1;
-    assert_eq!((initial.effective, initial.by_them), (Retention::DEFAULT, false));
     assert_eq!(
-        chat(&mut alice, ConversationId::Direct(alice_key)).await.1.effective,
+        (initial.effective, initial.by_them),
+        (Retention::DEFAULT, false)
+    );
+    assert_eq!(
+        chat(&mut alice, ConversationId::Direct(alice_key))
+            .await
+            .1
+            .effective,
         Retention::Forever,
         "Notes keep everything by default"
     );
@@ -171,7 +177,10 @@ async fn a_default_covers_chats_without_a_choice_and_reaches_new_contacts() {
     alice.befriend(&mut carol).await;
     decided(&mut carol, ConversationId::Direct(alice_key), ONE_DAY, true).await;
     assert_eq!(
-        chat(&mut alice, ConversationId::Direct(carol_key)).await.1.effective,
+        chat(&mut alice, ConversationId::Direct(carol_key))
+            .await
+            .1
+            .effective,
         ONE_DAY
     );
 }
@@ -183,7 +192,9 @@ async fn a_linked_device_gets_every_wish() {
         ConversationId::Direct(bob_key),
         ConversationId::Direct(alice_key),
     );
-    alice.send(Command::SetDefaultRetention { retention: ONE_YEAR });
+    alice.send(Command::SetDefaultRetention {
+        retention: ONE_YEAR,
+    });
     alice.send(set(with_bob, Retention::Forever));
     bob.send(set(with_alice, ONE_MONTH));
     decided(&mut alice, with_bob, ONE_MONTH, true).await;
