@@ -17,7 +17,7 @@ use crate::{
     identity::{
         DeviceEntry, Profile, UserIdentity, UserKey, default_device_label, normalize_display_name,
     },
-    invite::Invite,
+    invite::{INVITE_KEEP_MS, Invite},
     mailbox,
     store::StoredIdentity,
     transport::Transport,
@@ -44,6 +44,7 @@ impl Node {
             Command::StartLinking => self.start_linking().await,
             Command::CreateInvite => self.create_invite(),
             Command::AcceptInvite { link } => self.accept_invite(&link),
+            Command::CancelPendingContact { user_key } => self.cancel_pending_contact(&user_key),
             Command::LinkDevice { link } => self.link_device(&link),
             Command::RemoveDevice { device_id } => self.remove_device(device_id),
             Command::LoadConversation {
@@ -293,23 +294,30 @@ impl Node {
         Ok(())
     }
 
+    /// A new invite for anyone, valid for [`crate::invite::INVITE_TTL_MS`]: it names this device's fallback
+    /// key and mailbox, so it needs no one-time key and works while we are offline.
     fn create_invite(&mut self) -> Result<()> {
-        self.active_me()?;
-        let secret: [u8; 16] = rand::random();
-        let Self {
-            store, me, events, ..
-        } = self;
-        let me = me.as_mut().expect("checked by active_me");
-        let one_time_key = me.crypto.new_one_time_key(store)?;
-        store.add_invite(&secret, now_ms())?;
+        let me = self.active_me()?;
+        let entry = me.own_entry().clone();
         let transport = me.transport.clone();
         let display_name = me.profile.display_name.clone();
-        let cert = me.own_cert().clone();
-        let events = events.clone();
+        let secret: [u8; 16] = rand::random();
+        let now = now_ms();
+        self.store
+            .purge_invites(now.saturating_sub(INVITE_KEEP_MS))?;
+        self.store.add_invite(&secret, now)?;
+        let events = self.events.clone();
         n0_future::task::spawn(async move {
             match transport.addr().await {
                 Ok(addr) => {
-                    let invite = Invite::new(display_name, cert, addr, secret, one_time_key);
+                    let invite = Invite::new(
+                        display_name,
+                        entry.cert,
+                        addr,
+                        secret,
+                        entry.fallback_key,
+                        entry.mailbox,
+                    );
                     events.emit(Event::InviteCreated {
                         link: invite.to_link(),
                     });

@@ -122,7 +122,7 @@ class Client:
         return Identity.from_json(self.call("identity.restore", phrase=phrase, name=name)["identity"])
 
     def invite(self) -> str:
-        """A single-use invite link (works while the daemon has this profile open)."""
+        """An invite link for anyone, valid for 7 days (also while this profile is closed)."""
         return self.call("invite.create")["link"]
 
     def accept(self, link: str, *, lock: bool = False) -> Contact:

@@ -65,12 +65,6 @@ impl DeviceCrypto {
         self.olm.pickle(&self.pickle_key)
     }
 
-    pub fn new_one_time_key(&mut self, store: &Store) -> Result<OneTimeKey> {
-        let key = self.olm.new_one_time_key();
-        store.save_olm_account(&self.account_pickle())?;
-        Ok(key)
-    }
-
     /// One-time key without persisting the account (for a device that has no store yet).
     pub fn new_one_time_key_unsaved(&mut self) -> OneTimeKey {
         self.olm.new_one_time_key()
@@ -107,6 +101,15 @@ impl DeviceCrypto {
         let accepted = self.accept_inbound_unsaved(sealed)?;
         self.save_account(store)?;
         Ok(accepted)
+    }
+
+    /// An encrypted pickle of a session that is not adopted yet (a pending invite).
+    pub fn pickle_session(&self, session: &Session) -> String {
+        crypto::pickle_session(session, &self.pickle_key)
+    }
+
+    pub fn unpickle_session(&self, pickle: &str) -> Result<Session> {
+        crypto::unpickle_session(pickle, &self.pickle_key).context("session unreadable")
     }
 
     pub fn save_account(&self, store: &Store) -> Result<()> {

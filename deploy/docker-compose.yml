@@ -5,6 +5,9 @@ services:
   web:
     image: docker.io/library/caddy:2-alpine
     restart: unless-stopped
+    environment:
+      # Team id and bundle id of the iOS app, for its universal links (Caddyfile).
+      APPLE_APP_ID: ${APNS_TEAM_ID:-}.${APNS_TOPIC:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./web-dist:/srv/brumm:ro

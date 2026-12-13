@@ -1,4 +1,4 @@
-//! End-to-end on one machine: invite, chat both ways, invite reuse rejection.
+//! End-to-end on one machine: invite, chat both ways, one invite for several people.
 //! Nodes typically connect over local direct addresses here.
 
 mod common;
@@ -30,9 +30,11 @@ async fn invite_then_chat() {
     assert_eq!(bob.received_text().await, "hi bob");
     alice.delivered(to_bob).await;
 
-    bob.send(Command::AcceptInvite { link });
-    let error = bob.expect_error().await;
-    assert!(error.contains("already used"), "unexpected error: {error}");
+    // The same invite works for someone else too.
+    let mut carol = TestNode::spawn("carol");
+    carol.create_identity("Carol").await;
+    carol.send(Command::AcceptInvite { link });
+    assert_eq!(carol.contact_added().await.user_key, alice_key);
 }
 
 #[tokio::test(flavor = "multi_thread")]

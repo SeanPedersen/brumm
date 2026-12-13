@@ -8,6 +8,18 @@
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
+    <!-- brumm:// invite links (the https form arrives as a universal link instead). -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>io.github.seanpedersen.brumm.invite</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>brumm</string>
+            </array>
+        </dict>
+    </array>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

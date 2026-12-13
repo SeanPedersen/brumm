@@ -201,6 +201,9 @@ pub enum Payload {
     /// From a contact: how long it wants our 1:1 chat to keep messages (its choice for the chat,
     /// or its default). The shorter of both applies (SPEC.md §6.8).
     RetentionPreference(TimedRetention),
+    /// The inviter's answer to a Hello that came by mailbox (SPEC.md §5.1): its profile, on the
+    /// session the Hello opened. Only valid from a device whose invite we accepted.
+    HelloAck(Profile),
 }
 
 /// A retention choice and when it was made (last write wins).

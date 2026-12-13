@@ -12,7 +12,7 @@ and when a device is offline its messages wait encrypted on **public Nostr relay
 
 ## Features (so far)
 - **Identity from a 24-word seed phrase.** No phone number, email or server account.
-- **Add contacts** with a single-use invite link or QR code.
+- **Add contacts** with an invite link or QR code (works for 7 days, also while you are offline).
 - **1:1 chats** with end-to-end encryption. Profiles and device lists are encrypted too.
 - **Multi-device**: link a new device with a link or QR code. It receives your contacts and the last 60 days of chats.
   You can remove lost devices.
@@ -87,7 +87,7 @@ traversal fallback and offline delivery depend on third-party servers that can s
 content. If those go down, devices that are online together and know each other's addresses still
 connect directly.
 
-Planned: offline invites and contact introductions, stickers, native mobile apps,
+Planned: contact introductions, stickers, native mobile apps,
 Bluetooth/Wi‑Fi mesh. See [SPEC.md](SPEC.md) for the full design and milestones.
 
 ## Run

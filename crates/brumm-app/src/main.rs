@@ -6,6 +6,7 @@
 mod app;
 mod bridge;
 mod history;
+mod invite_links;
 mod page;
 mod preview;
 mod state;

@@ -36,7 +36,7 @@ read receipts, typing indicators, Tor / relay-only mode, own mailbox server.
 ┌────────────────────────┴── brumm-core ───┴───────────────────────┐
 │ node (actor: owns store, routes commands / inbound / results)    │
 │  ├─ identity    user key, device keys, device certs/lists        │
-│  ├─ invite      ticket encode/decode, single-use secrets         │
+│  ├─ invite      ticket encode/decode, 7-day reusable secrets     │
 │  ├─ wire        versioned frames (postcard)                      │
 │  ├─ crypto/e2ee vodozemac Olm sessions per device pair     [M2]  │
 │  ├─ transport   iroh endpoint, ALPN brumm/1, conn cache          │
@@ -124,24 +124,34 @@ badges, local nicknames and fingerprints.
 
 ### 5.1 Invite (QR / link) [M1]
 ```
-Invite { v: 3, display_name, device_cert: DeviceCert, device_addr: EndpointAddr, secret: [u8;16], one_time_key: OTK_pub }
+Invite { v: 4, display_name, device_cert: DeviceCert, device_addr: EndpointAddr, secret: [u8;16],
+         session_key: fallback key of the device, mailbox: MailboxAddress }
 Profile { user_key, display_name, device_cert }
 link = "brumm://invite/" + base32(postcard(Invite))
+     | <web client URL> + "/invite#" + base32(postcard(Invite))     (universal link; payload in the fragment)
 ```
-- The inviter stores `secret` as a pending single-use invite.
+- The inviter stores `secret` with its creation time. An invite works for **anyone holding it for 7 days**
+  (`INVITE_TTL_MS`); "New link" makes another, the old one keeps working until it expires.
 - The invite carries only the inviting device's cert, so it stays QR-sized. The full `Profile` (all devices)
   is exchanged inside the encrypted Hello/HelloAck.
-- The invitee opens an outbound Olm session from `(invite.cert.olm_identity_key, invite.one_time_key)`
-  and sends `Hello { invite_secret, sealed: Olm pre-key message(Profile) }`.
-- The inviter consumes the single-use secret, opens the inbound session (consuming the one-time
-  key), and checks that the cert is valid, `cert.device_id == connection.remote_id()` and
+- The invitee opens an outbound Olm session from `(invite.cert.olm_identity_key, invite.session_key)`
+  and sends `Hello { invite_secret, sealed: Olm pre-key message(Profile) }`. It keeps that session as a
+  *pending hello* (persisted, shown as "waiting for …" until answered or 21 days have passed).
+- The inviter checks the secret is known and was valid when the Hello was sent, opens the inbound session (from its
+  fallback key), and checks that the cert is valid, `cert.device_id == connection.remote_id()` and
   `cert.olm_identity_key == pre-key sender key`. It then stores the contact (trust = verified) and the
   session, and replies `HelloAck { sealed: Olm(Profile) }`.
 - The invitee decrypts it and checks that the user key and inviting-device cert match the invite, then stores the
   contact and the session. Profiles never travel in plaintext.
 - Both sides sync the new contact to their other devices (`Payload::ContactSync`), and those devices open
   sessions to the contact's devices lazily via fallback keys.
-- [M3] Invite carries the inviter's Nostr relay list + an inbox tag, so the invite works offline.
+- **Offline inviter** [M3 ✅]: if the direct Hello fails, the invitee posts it as a *hello letter* to the
+  invite's `mailbox` (§8: `hello:` + base64 `{ sender device, invite_secret, sealed }`; old clients ignore it). The
+  inviter handles it when it next fetches letters: the secret must have been valid at the letter's post time (capped
+  at its own clock), and a letter from a device it already knows is a replay. It then answers through the normal
+  outbox with `Payload::HelloAck(Profile)` on the Hello's session, first in the queue. The invitee opens envelopes
+  from a pending inviter device on the pending session: the HelloAck completes the contact; anything that arrived
+  before it is kept decrypted and applied right after. Neither side needs to be online with the other.
 
 ### 5.2 Introduction (contact card) [M3]
 ```
@@ -440,7 +450,7 @@ Out of scope for v0.1: global passive adversaries, traffic analysis, compromised
 |---|---|---|
 | **M1** ✅ | identity (seed), invite + QR, iroh direct text with ack, SQLite history, egui chat | two local profiles can add each other and chat |
 | **M2** ✅ | vodozemac Olm sessions per device pair, sealed hello/profiles | wire carries only Olm ciphertext (besides acks) |
-| **M3** | ✅ Nostr mailbox (offline delivery + receipts) · ⏳ offline invite, contact cards + intro requests | ✅ `mailbox::never_online_together`, `network::offline_delivery_via_public_nostr_relays` |
+| **M3** | ✅ Nostr mailbox (offline delivery + receipts) · ✅ offline invite · ⏳ contact cards + intro requests | ✅ `mailbox::never_online_together`, `mailbox::invite_completes_without_both_online`, `network::offline_delivery_via_public_nostr_relays` |
 | **M4** | file offers via iroh-blobs | send a 1 GiB file, resume after disconnect |
 | **Multi** ✅ | device lists, linking with contact + history sync, revocation, per-device outbox fan-out | two devices of one user share the conversations |
 | **M5** | keychain-backed SQLCipher, error states, settings, release builds | installable builds for 3 OSes |
@@ -733,7 +743,7 @@ and a leaked profile exposes only its own chats. The protocol is unchanged: a bo
   `lagged` and rereads from its cursor. Clients auto-start the daemon (a lock file serializes racing starts).
 - **Python** (`python/`): a stdlib-only client over the same socket; the wheel bundles the binary.
 - Measured: ~10 MB for the daemon, +23 MB for the first profile, +4 MB for each further one (cap 16 by default).
-- Limits: invites still need the inviter online (§5, M3); an invite created before the lock can still be accepted.
+- Limits: an invite created before the lock can still be accepted (for 7 days).
 
 ## 16. Voice calls (#17, V1 native built)
 

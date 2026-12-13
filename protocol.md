@@ -39,8 +39,8 @@ a group's name, `notes` (the identity's own notes chat), `me` (the first contact
 | `identity.init` | `name` | `{identity, seed_phrase}` |
 | `identity.restore` | `phrase, name` | `{identity}` (a new device of that identity) |
 | `identity.show` | | `{identity \| null, locked}` |
-| `invite.create` | | `{link}`: a single-use `brumm://invite/…`; refused when locked |
-| `invite.accept` | `link, lock?` | `{contact}` once the inviter answered; `lock: true` locks the profile afterwards |
+| `invite.create` | | `{link}`: an invite for anyone, valid for 7 days; refused when locked |
+| `invite.accept` | `link, lock?` | `{contact}` once the inviter answered; an error if it is offline (it is added once online); `lock: true` locks the profile afterwards |
 | `contacts.list` | | `{contacts: [Contact]}` |
 | `rooms.list` | | `{rooms: [Room]}` |
 | `invitations.list` | | `{invitations: [Invitation]}` (group invitations) |

@@ -10,7 +10,7 @@ use egui::{Align2, FontId, Rect, Sense, Vec2};
 use crate::{
     state::{AppState, ChatTitle},
     touch,
-    ui::{ViewState, avatar, chat_search, icons, theme, time_fmt},
+    ui::{ViewState, avatar, chat_search, icons, pending_contacts, theme, time_fmt, welcome},
 };
 
 const ROW_PADDING: f32 = 12.0;
@@ -70,6 +70,14 @@ pub fn show(
                 }
             }
         } else {
+            if welcome::is_due(
+                state.contacts.len(),
+                state.groups.len(),
+                state.pending_contacts.len(),
+            ) && view.search.is_empty()
+            {
+                welcome::show(ui, &mut view.add_contact);
+            }
             let clicked = chat_list(ui, state, &view.search, commands);
             if let Some(conversation) = clicked {
                 state.select(conversation, ui.ctx());
@@ -459,15 +467,16 @@ fn chat_list(
     commands: &mut Vec<Command>,
 ) -> Option<ConversationId> {
     invitation_rows(ui, state, commands);
+    pending_contacts::rows(ui, state, commands);
     let chats = visible_chats(state, search);
     if chats.is_empty() {
-        let hint = if state.contacts.is_empty() && state.groups.is_empty() {
-            "No chats yet"
-        } else {
-            "Nothing found"
-        };
-        ui.add_space(32.0);
-        ui.vertical_centered(|ui| ui.label(egui::RichText::new(hint).color(theme::MUTED_TEXT)));
+        // A new user sees the welcome card instead (see `show`).
+        if !search.is_empty() {
+            ui.add_space(32.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("Nothing found").color(theme::MUTED_TEXT))
+            });
+        }
         return None;
     }
     let mut clicked = None;

@@ -16,6 +16,10 @@
 //! reassembles and checks them before handling the letter, so a long text or a photo still
 //! reaches an offline device. Each part is sealed to a fresh key like any letter.
 //!
+//! A **hello letter** (`hello:` + base64 of a `HelloLetter`) accepts an invite of an inviter that
+//! is offline (SPEC.md §5.1): it carries the invite secret besides the session-opening message.
+//! The sender is no contact yet, so it is handled apart from ordinary letters.
+//!
 //! **Group letters** (SPEC.md §14.4, item 3) carry one encoded group unit for every member at
 //! once: the `p` tag is a key derived from the epoch secret ([`group_tag_keys`]), so it changes
 //! with every epoch and relays cannot link epochs; members subscribe to the tags of the epochs
@@ -40,7 +44,11 @@ use nostr_sdk::prelude::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::{clock::now_ms, crypto::Sealed, wire};
+use crate::{
+    clock::now_ms,
+    crypto::Sealed,
+    wire::{self, InviteSecret},
+};
 
 mod pace;
 mod parts;
@@ -62,7 +70,7 @@ const GROUP_SUBSCRIPTION_ID: &str = "brumm-groups";
 const LOG_SUBSCRIPTION_ID: &str = "brumm-group-logs";
 /// Fixed so a [`Mailbox::reconnect`] replaces the inbox filter instead of adding a second one.
 const INBOX_SUBSCRIPTION_ID: &str = "brumm-inbox";
-const LETTER_TTL: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+pub const LETTER_TTL: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Payload of one letter. Base64, NIP-44 padding and base64 again make the event about 2.2×
 /// larger (≈ 55 KB here), under the 64 KiB event cap of common relays (strfry's default).
 const MAX_LETTER_BYTES: usize = 24 * 1024 + 512;
@@ -70,6 +78,8 @@ const MAX_LETTER_BYTES: usize = 24 * 1024 + 512;
 const PART_BYTES: usize = 24 * 1024;
 /// Marks a part's plaintext. `:` is not in the base64 alphabet, so a whole letter never starts so.
 const PART_PREFIX: &str = "part:";
+/// Marks a hello letter's plaintext (never split into parts: a profile is far below one event).
+const HELLO_PREFIX: &str = "hello:";
 /// Largest payload the mailbox carries (direct letter or group unit); larger only goes direct.
 pub const MAX_MAILBOX_BYTES: usize = PART_BYTES * parts::MAX_PARTS;
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -128,6 +138,14 @@ struct Letter {
     sealed: Sealed,
 }
 
+/// Plaintext of a hello letter (inside NIP-44): the invitee's `Frame::Hello`, sent by mailbox.
+#[derive(Debug, Serialize, Deserialize)]
+struct HelloLetter {
+    sender: EndpointId,
+    invite_secret: InviteSecret,
+    sealed: Sealed,
+}
+
 /// The tag key pair of a group letter, from an epoch secret or (control units) the group id.
 pub fn group_tag_keys(seed: &[u8; 32]) -> Keys {
     let secret = blake3::derive_key(GROUP_TAG_CONTEXT, seed);
@@ -142,6 +160,8 @@ pub struct MailboxDelivery {
     pub from: EndpointId,
     pub sealed: Sealed,
     pub posted_at_secs: u64,
+    /// Set for a hello letter: the invite it accepts.
+    pub invite_secret: Option<InviteSecret>,
 }
 
 /// A group letter: one encoded group unit, still to be verified by the node.
@@ -366,6 +386,10 @@ impl Mailbox {
                 sealed,
             },
         )?;
+        self.post_events(to, &events).await
+    }
+
+    async fn post_events(&self, to: &MailboxAddress, events: &[Event]) -> Result<()> {
         for relay in &to.relays {
             self.client
                 .add_relay(relay.as_str())
@@ -374,7 +398,26 @@ impl Mailbox {
         }
         self.client.connect().and_wait(CONNECT_WAIT).await;
         let targets: Vec<&str> = to.relays.iter().map(String::as_str).collect();
-        self.send_all(&events, &targets).await
+        self.send_all(events, &targets).await
+    }
+
+    /// Posts the Hello for one of the recipient's invites (it is offline, see [`HelloLetter`]).
+    pub async fn post_hello(
+        &self,
+        to: &MailboxAddress,
+        from: EndpointId,
+        invite_secret: InviteSecret,
+        sealed: Sealed,
+    ) -> Result<()> {
+        let event = seal_hello(
+            to,
+            &HelloLetter {
+                sender: from,
+                invite_secret,
+                sealed,
+            },
+        )?;
+        self.post_events(to, &[event]).await
     }
 
     /// Drops and reopens every relay connection, then asks again for letters posted after
@@ -408,6 +451,16 @@ async fn subscribe_inbox(client: &Client, inbox: PublicKey, since_secs: Option<u
 fn seal_letter(to: &MailboxAddress, letter: Letter) -> Result<Vec<Event>> {
     let recipient = PublicKey::from_slice(&to.inbox_key)?;
     seal_payload(recipient, &wire::encode(&letter))
+}
+
+fn seal_hello(to: &MailboxAddress, hello: &HelloLetter) -> Result<Event> {
+    let recipient = PublicKey::from_slice(&to.inbox_key)?;
+    let plaintext = format!("{HELLO_PREFIX}{}", BASE64.encode(&wire::encode(hello)));
+    ensure!(
+        plaintext.len() <= MAX_LETTER_BYTES,
+        "hello letter too large"
+    );
+    seal_event(recipient, plaintext)
 }
 
 /// One letter for `payload`, or its parts when it is larger than one event.
@@ -476,9 +529,22 @@ fn open_payload(
     event: &Event,
     assembler: &mut Assembler,
 ) -> Result<Option<(Vec<u8>, u64)>> {
+    let (plaintext, posted_at_secs) = decrypt_letter(keys, event)?;
+    payload_of(&plaintext, posted_at_secs, assembler)
+}
+
+/// The verified plaintext of a letter and its post time.
+fn decrypt_letter(keys: &Keys, event: &Event) -> Result<(String, u64)> {
     event.verify()?;
     let plaintext = nip44::decrypt(keys.secret_key(), &event.pubkey, &event.content)?;
-    let posted_at_secs = event.created_at.as_secs();
+    Ok((plaintext, event.created_at.as_secs()))
+}
+
+fn payload_of(
+    plaintext: &str,
+    posted_at_secs: u64,
+    assembler: &mut Assembler,
+) -> Result<Option<(Vec<u8>, u64)>> {
     let Some(encoded) = plaintext.strip_prefix(PART_PREFIX) else {
         return Ok(Some((BASE64.decode(plaintext.as_bytes())?, posted_at_secs)));
     };
@@ -491,7 +557,17 @@ fn open_letter(
     event: &Event,
     assembler: &mut Assembler,
 ) -> Result<Option<MailboxDelivery>> {
-    let Some((payload, posted_at_secs)) = open_payload(inbox, event, assembler)? else {
+    let (plaintext, posted_at_secs) = decrypt_letter(inbox, event)?;
+    if let Some(encoded) = plaintext.strip_prefix(HELLO_PREFIX) {
+        let hello: HelloLetter = wire::decode(&BASE64.decode(encoded.as_bytes())?)?;
+        return Ok(Some(MailboxDelivery {
+            from: hello.sender,
+            sealed: hello.sealed,
+            posted_at_secs,
+            invite_secret: Some(hello.invite_secret),
+        }));
+    }
+    let Some((payload, posted_at_secs)) = payload_of(&plaintext, posted_at_secs, assembler)? else {
         return Ok(None);
     };
     let letter: Letter = wire::decode(&payload)?;
@@ -499,6 +575,7 @@ fn open_letter(
         from: letter.sender,
         sealed: letter.sealed,
         posted_at_secs,
+        invite_secret: None,
     }))
 }
 
@@ -566,6 +643,30 @@ mod tests {
         .expect("whole letter");
         assert_eq!((opened.from, opened.sealed), (sender, sealed));
         assert!(open_letter(&inbox_keys(&[8; 32]), event, &mut Assembler::default()).is_err());
+    }
+
+    #[test]
+    fn hello_letters_carry_the_invite_secret() {
+        let device_secret = [5; 32];
+        let to = address(&device_secret, default_relays());
+        let sender = iroh::SecretKey::generate().public();
+        let hello = HelloLetter {
+            sender,
+            invite_secret: [3; 16],
+            sealed: sealed(64),
+        };
+        let event = seal_hello(&to, &hello).unwrap();
+        let opened = open_letter(
+            &inbox_keys(&device_secret),
+            &event,
+            &mut Assembler::default(),
+        )
+        .unwrap()
+        .expect("whole letter");
+        assert_eq!(
+            (opened.from, opened.sealed, opened.invite_secret),
+            (sender, hello.sealed, Some([3; 16]))
+        );
     }
 
     #[test]

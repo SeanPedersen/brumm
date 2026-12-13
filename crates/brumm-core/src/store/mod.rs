@@ -5,6 +5,7 @@
 
 mod edits;
 mod groups;
+mod invites;
 mod pinned;
 mod presence;
 mod replies;
@@ -24,16 +25,15 @@ use crate::{
     conversation::{self, ConversationId},
     crypto::Sealed,
     identity::{DeviceEntry, DeviceList, Profile, UserKey, fingerprint},
-    invite::INVITE_TTL_MS,
     wire::{
-        self, Body, ChatMessage, EnvelopeId, HistoryCount, HistoryItem, InviteSecret,
-        MAX_FILE_NAME_CHARS, MessageId,
+        self, Body, ChatMessage, EnvelopeId, HistoryCount, HistoryItem, MAX_FILE_NAME_CHARS,
+        MessageId,
     },
 };
 
 pub use groups::EpochRow;
 
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 /// Oldest schema that [`SCHEMA`] upgrades in place (v5–v8 added tables; v8 also
 /// [`OUTBOX_ENVELOPE_COLUMN`]; v9 keys conversations by [`ConversationId`], see
 /// [`upgrade_conversation_keys`], and adds [`MESSAGE_SENDER_COLUMN`]; v10 adds the group
@@ -41,7 +41,8 @@ const SCHEMA_VERSION: i64 = 20;
 /// [`groups::INVITATION_ACCEPTED_COLUMN`]; v12 adds [`MESSAGE_SEQ_COLUMN`], see [`add_arrival_order`]; v13 adds [`MESSAGE_EDITED_COLUMN`], [`MESSAGE_EDIT_ENVELOPE_COLUMN`] and `pending_edits`; v14 adds `message_replies`; v15 keeps only the manifest in the history sync row, see
 /// [`upgrade_history_sync`]; v16 adds `device_seen`, see [`presence`]; v17 re-encodes group states;
 /// v18 adds `retention_choices` and `group_retention`, see [`retention`]; v19 adds
-/// [`SEEN_PENDING_COLUMNS`]; v20 adds `pinned`, see [`pinned`]).
+/// [`SEEN_PENDING_COLUMNS`]; v20 adds `pinned`, see [`pinned`]; v21 adds `pending_hellos`, see
+/// [`invites`]).
 const MIN_UPGRADABLE_SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -82,10 +83,6 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (conversation, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (conversation, sent_at_ms);
-CREATE TABLE IF NOT EXISTS invites (
-    secret        BLOB PRIMARY KEY,
-    created_at_ms INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS outbox (
     device_id     BLOB NOT NULL,
     envelope_id   BLOB NOT NULL,
@@ -335,6 +332,7 @@ impl Store {
             tx.execute_batch(groups::GROUP_SCHEMA)?;
             tx.execute_batch(retention::RETENTION_SCHEMA)?;
             tx.execute_batch(pinned::PINNED_SCHEMA)?;
+            tx.execute_batch(invites::INVITES_SCHEMA)?;
             if version < retention::GROUP_RETENTION_SCHEMA_VERSION {
                 retention::upgrade_group_states(&tx)?;
             }
@@ -479,29 +477,6 @@ impl Store {
             params![conversation.to_stored()],
             |row| row.get(0),
         )?)
-    }
-
-    // ── invites ─────────────────────────────────────────────────────────────
-
-    pub fn add_invite(&self, secret: &InviteSecret, now_ms: u64) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO invites (secret, created_at_ms) VALUES (?1, ?2)",
-            params![secret.as_slice(), now_ms as i64],
-        )?;
-        Ok(())
-    }
-
-    /// Consumes a single-use invite. Returns `false` if unknown or expired.
-    pub fn take_invite(&self, secret: &InviteSecret, now_ms: u64) -> Result<bool> {
-        let created: Option<i64> = self
-            .db
-            .query_row(
-                "DELETE FROM invites WHERE secret = ?1 RETURNING created_at_ms",
-                params![secret.as_slice()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(created.is_some_and(|created| now_ms.saturating_sub(created as u64) <= INVITE_TTL_MS))
     }
 
     // ── contacts ────────────────────────────────────────────────────────────
@@ -2088,17 +2063,6 @@ mod tests {
             display_name: "bob".into(),
             devices: identity.sign_device_list(1, entries),
         }
-    }
-
-    #[test]
-    fn invite_is_single_use_and_expires() {
-        let store = Store::open_in_memory().unwrap();
-        store.add_invite(&[1; 16], 0).unwrap();
-        assert!(store.take_invite(&[1; 16], 10).unwrap());
-        assert!(!store.take_invite(&[1; 16], 10).unwrap());
-
-        store.add_invite(&[2; 16], 0).unwrap();
-        assert!(!store.take_invite(&[2; 16], INVITE_TTL_MS + 1).unwrap());
     }
 
     #[test]

@@ -1,6 +1,13 @@
-//! Invite tickets: everything a peer needs to dial the inviting device once, prove it was
-//! invited and open an Olm session to it (via the one-time key). The full profile with all
+//! Invite tickets: everything a peer needs to reach the inviting device, prove it was invited
+//! and open an Olm session to it (via the device's fallback key). The full profile with all
 //! devices is exchanged inside the encrypted Hello / HelloAck, which keeps invites QR-sized.
+//!
+//! An invite works for anyone holding it until it expires ([`INVITE_TTL_MS`]). It names the
+//! device's mailbox, so it can be accepted while the inviter is offline (SPEC.md §5.1).
+//!
+//! Links come in two forms, both accepted: `brumm://invite/<payload>` and, when the build knows
+//! the web client's address (`BRUMM_WEB_URL`), `<web url>/invite#<payload>`. The https form opens
+//! the app as a universal link; the payload sits in the fragment, so it never reaches the server.
 
 use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
@@ -8,12 +15,18 @@ use serde::{Deserialize, Serialize};
 use crate::{
     crypto::OneTimeKey,
     identity::{DeviceCert, UserKey, normalize_display_name},
+    mailbox::{self, MailboxAddress},
     wire::{self, InviteSecret, UriError},
 };
 
 const INVITE_PREFIX: &str = "brumm://invite/";
-const INVITE_VERSION: u8 = 3;
+/// Path and fragment mark of the https form, after the web client's address.
+const WEB_INVITE_MARK: &str = "/invite#";
+const INVITE_VERSION: u8 = 4;
 pub const INVITE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// How long either side remembers an invite: a Hello posted just before it expired may sit in
+/// the mailbox for a letter's lifetime.
+pub const INVITE_KEEP_MS: u64 = INVITE_TTL_MS + mailbox::LETTER_TTL.as_millis() as u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
@@ -22,7 +35,10 @@ pub struct Invite {
     pub device_cert: DeviceCert,
     pub device_addr: EndpointAddr,
     pub secret: InviteSecret,
-    pub one_time_key: OneTimeKey,
+    /// The inviting device's Olm fallback key: reusable, so every invitee can open a session.
+    pub session_key: OneTimeKey,
+    /// Where the inviting device receives letters, for a Hello while it is offline.
+    pub mailbox: MailboxAddress,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,7 +57,8 @@ impl Invite {
         device_cert: DeviceCert,
         device_addr: EndpointAddr,
         secret: InviteSecret,
-        one_time_key: OneTimeKey,
+        session_key: OneTimeKey,
+        mailbox: MailboxAddress,
     ) -> Self {
         Self {
             version: INVITE_VERSION,
@@ -49,7 +66,8 @@ impl Invite {
             device_cert,
             device_addr,
             secret,
-            one_time_key,
+            session_key,
+            mailbox,
         }
     }
 
@@ -57,12 +75,17 @@ impl Invite {
         self.device_cert.user_key
     }
 
+    /// The https form if this build knows the web client, else the `brumm://` form.
     pub fn to_link(&self) -> String {
-        wire::to_uri(INVITE_PREFIX, self)
+        let link = wire::to_uri(INVITE_PREFIX, self);
+        match option_env!("BRUMM_WEB_URL") {
+            Some(web) => web_link(web, &link),
+            None => link,
+        }
     }
 
     pub fn from_link(link: &str) -> Result<Self, InviteError> {
-        let invite: Invite = wire::from_uri(INVITE_PREFIX, link)?;
+        let invite: Invite = wire::from_uri(INVITE_PREFIX, &app_link(link))?;
         if invite.version != INVITE_VERSION {
             return Err(InviteError::UnsupportedVersion);
         }
@@ -72,7 +95,31 @@ impl Invite {
         if !consistent {
             return Err(InviteError::InvalidCert);
         }
+        if !invite.mailbox.is_valid() {
+            return Err(InviteError::Uri(UriError::Malformed));
+        }
         Ok(invite)
+    }
+}
+
+/// True for either form of an invite link (a cheap check, before parsing).
+pub fn is_invite_link(text: &str) -> bool {
+    app_link(text).starts_with(INVITE_PREFIX)
+}
+
+/// `brumm://invite/<payload>` as `<web>/invite#<payload>`.
+fn web_link(web: &str, app_link: &str) -> String {
+    let payload = app_link.strip_prefix(INVITE_PREFIX).unwrap_or(app_link);
+    format!("{}{WEB_INVITE_MARK}{payload}", web.trim_end_matches('/'))
+}
+
+/// Any https invite link (whichever host served it) in the `brumm://` form; other text unchanged.
+fn app_link(link: &str) -> String {
+    let link = link.trim();
+    let is_web = link.starts_with("https://") || link.starts_with("http://");
+    match link.split_once(WEB_INVITE_MARK) {
+        Some((_, payload)) if is_web => format!("{INVITE_PREFIX}{payload}"),
+        _ => link.to_owned(),
     }
 }
 
@@ -81,19 +128,49 @@ mod tests {
     use super::*;
     use crate::identity::UserIdentity;
 
-    #[test]
-    fn link_roundtrip() {
+    fn invite() -> Invite {
         let identity = UserIdentity::generate();
         let device = iroh::SecretKey::generate().public();
         let cert = identity.certify_device(device, [3; 32], 1);
-        let invite = Invite::new(
+        Invite::new(
             "alice".into(),
             cert,
             EndpointAddr::from(device),
             [9; 16],
             [8; 32],
-        );
+            mailbox::address(&[6; 32], mailbox::default_relays()),
+        )
+    }
+
+    #[test]
+    fn link_roundtrip() {
+        let invite = invite();
         assert_eq!(Invite::from_link(&invite.to_link()).unwrap(), invite);
+    }
+
+    #[test]
+    fn both_link_forms_parse() {
+        let invite = invite();
+        let app = wire::to_uri(INVITE_PREFIX, &invite);
+        let web = web_link("https://chat.example.org/", &app);
+        assert!(web.starts_with("https://chat.example.org/invite#"));
+        for link in [app.as_str(), web.as_str()] {
+            assert!(is_invite_link(link));
+            assert_eq!(Invite::from_link(link).unwrap(), invite);
+        }
+        assert!(!is_invite_link("https://chat.example.org/"));
+        assert!(!is_invite_link("ftp://x/invite#abc"));
+    }
+
+    /// The https link must stay small enough for a QR code a phone camera reads at a glance.
+    #[test]
+    fn link_stays_qr_sized() {
+        const MAX_QR_LINK_CHARS: usize = 600;
+        let link = web_link(
+            "https://chat.example.org",
+            &wire::to_uri(INVITE_PREFIX, &invite()),
+        );
+        assert!(link.len() <= MAX_QR_LINK_CHARS, "{} chars", link.len());
     }
 
     #[test]

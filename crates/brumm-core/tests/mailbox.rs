@@ -4,7 +4,7 @@
 mod common;
 
 use brumm_core::{
-    api::{Command, DeliveryStatus},
+    api::{Command, DeliveryStatus, Event},
     crypto::Sealed,
     mailbox::{self, Mailbox},
 };
@@ -43,6 +43,80 @@ async fn never_online_together() {
     alice.ready().await;
     assert_eq!(alice.received_text().await, "got it!");
     alice.delivered(sent).await;
+}
+
+/// Waits until our Hello for `inviter` sits in its mailbox.
+async fn hello_posted(node: &mut TestNode, inviter: brumm_core::identity::UserKey) {
+    node.expect(|event| match event {
+        Event::PendingContacts(pending) => pending
+            .iter()
+            .any(|contact| contact.user_key == inviter && contact.posted)
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+}
+
+/// The inviter is offline when its invite is accepted: the Hello waits in its mailbox, and its
+/// answer reaches the invitee once the inviter is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn invite_accepted_while_the_inviter_is_offline() {
+    let (_relay, relays) = local_relay().await;
+    let mut alice = TestNode::spawn_with("hello-alice", relays.clone());
+    let mut bob = TestNode::spawn_with("hello-bob", relays);
+    let alice_key = alice.create_identity("Alice").await;
+    let bob_key = bob.create_identity("Bob").await;
+    let link = alice.create_invite().await;
+    let alice_offline = alice.stop().await;
+
+    bob.send(Command::AcceptInvite { link });
+    hello_posted(&mut bob, alice_key).await;
+
+    let mut alice = alice_offline.start();
+    assert_eq!(alice.contact_added().await.user_key, bob_key);
+    assert_eq!(bob.contact_added().await.user_key, alice_key);
+    bob.expect(|event| {
+        matches!(event, Event::PendingContacts(pending) if pending.is_empty()).then_some(())
+    })
+    .await;
+
+    let to_alice = bob.send_text(alice_key, "found you").await;
+    assert_eq!(alice.received_text().await, "found you");
+    bob.delivered(to_alice).await;
+    let to_bob = alice.send_text(bob_key, "hi bob").await;
+    assert_eq!(bob.received_text().await, "hi bob");
+    alice.delivered(to_bob).await;
+}
+
+/// Neither side is online at the same time: Hello and answer both go by mailbox, and Bob's
+/// pending accept survives his restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn invite_completes_without_both_online() {
+    let (_relay, relays) = local_relay().await;
+    let mut alice = TestNode::spawn_with("hello2-alice", relays.clone());
+    let mut bob = TestNode::spawn_with("hello2-bob", relays);
+    let alice_key = alice.create_identity("Alice").await;
+    let bob_key = bob.create_identity("Bob").await;
+    let link = alice.create_invite().await;
+    let alice_offline = alice.stop().await;
+
+    bob.send(Command::AcceptInvite { link });
+    hello_posted(&mut bob, alice_key).await;
+    let bob_offline = bob.stop().await;
+
+    let mut alice = alice_offline.start();
+    assert_eq!(alice.contact_added().await.user_key, bob_key);
+    let hi = alice.send_text(bob_key, "welcome").await;
+    alice.status(hi, DeliveryStatus::Sent).await;
+    let alice_offline = alice.stop().await;
+
+    let mut bob = bob_offline.start();
+    assert_eq!(bob.contact_added().await.user_key, alice_key);
+    assert_eq!(bob.received_text().await, "welcome");
+    let _bob_offline = bob.stop().await;
+
+    let mut alice = alice_offline.start();
+    alice.delivered(hi).await;
 }
 
 /// A text far over one relay event goes as letter parts and is reassembled by the offline reader.

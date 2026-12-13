@@ -193,13 +193,11 @@ impl Me {
         ConversationId::Direct(self.user_key())
     }
 
-    fn own_cert(&self) -> &crate::identity::DeviceCert {
-        &self
-            .profile
+    fn own_entry(&self) -> &crate::identity::DeviceEntry {
+        self.profile
             .devices
             .entry(&self.device_id)
             .expect("own device is always in own list")
-            .cert
     }
 }
 
@@ -222,7 +220,13 @@ struct PendingLink {
 enum Outcome {
     Hello {
         invite: Box<Invite>,
+        /// The Hello sent, to post by mailbox if the inviter is unreachable.
+        hello: crate::crypto::Sealed,
         reply: Result<Reply>,
+    },
+    HelloPosted {
+        device: EndpointId,
+        result: Result<()>,
     },
     Link {
         device: EndpointId,
@@ -306,8 +310,6 @@ struct Node {
     mailbox_relays: Vec<String>,
     me: Option<Me>,
     link_target: Option<LinkTarget>,
-    /// Outbound sessions created from invites, waiting for the inviter's `HelloAck`.
-    pending_hellos: HashMap<EndpointId, Session>,
     pending_links: HashMap<EndpointId, PendingLink>,
     in_flight: HashSet<(EndpointId, EnvelopeId)>,
     /// Queued envelopes their device answered without an ack, and when to try again.
@@ -398,7 +400,6 @@ impl Node {
             mailbox_relays,
             me: None,
             link_target: None,
-            pending_hellos: HashMap::new(),
             pending_links: HashMap::new(),
             in_flight: HashSet::new(),
             refused: HashMap::new(),
@@ -505,6 +506,7 @@ impl Node {
             self.emit_avatar(&user, &image);
         }
         self.emit_pinned();
+        self.emit_pending_contacts();
         self.emit_devices();
         let syncing = self.refresh_history_sync();
         self.report(syncing);
@@ -577,7 +579,12 @@ impl Node {
 
     /// One keyed-table read; sorted so the event is deterministic.
     fn emit_pinned(&self) {
-        let mut pinned: Vec<_> = self.store.pinned_set().unwrap_or_default().into_iter().collect();
+        let mut pinned: Vec<_> = self
+            .store
+            .pinned_set()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         pinned.sort();
         self.events.emit(Event::PinnedChats(pinned));
     }
@@ -626,7 +633,12 @@ impl Node {
 
     fn handle_outcome(&mut self, outcome: Outcome) -> Result<()> {
         match outcome {
-            Outcome::Hello { invite, reply } => self.finish_hello(*invite, reply),
+            Outcome::Hello {
+                invite,
+                hello,
+                reply,
+            } => self.finish_hello(*invite, hello, reply),
+            Outcome::HelloPosted { device, result } => self.finish_hello_post(device, result),
             Outcome::Link { device, reply } => self.finish_link(device, reply),
             Outcome::Delivery {
                 device,

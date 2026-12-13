@@ -2,6 +2,8 @@
 //! [`brumm_core::api::Command`]s; none of them own core state.
 
 pub mod add_contact;
+#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+pub mod apple_emoji;
 pub mod avatar;
 pub mod bubble;
 pub mod call;
@@ -12,8 +14,6 @@ pub mod devices;
 pub mod editing;
 pub mod emoji;
 pub mod emoji_font;
-#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
-pub mod apple_emoji;
 pub mod errors;
 pub mod files;
 pub mod group_info;
@@ -26,6 +26,7 @@ pub mod markdown;
 pub mod narrow;
 pub mod new_group;
 pub mod onboarding;
+mod pending_contacts;
 pub mod qr;
 pub mod retention;
 pub mod revoked;
@@ -37,6 +38,7 @@ mod sync_hint;
 pub mod theme;
 pub mod time_fmt;
 pub mod voice;
+mod welcome;
 
 use std::collections::HashMap;
 

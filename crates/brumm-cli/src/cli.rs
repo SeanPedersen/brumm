@@ -60,7 +60,7 @@ pub enum Cmd {
     },
     /// Show the profile's identity.
     Show,
-    /// Create a single-use invite link (and QR) and wait until it is used.
+    /// Create an invite link (and QR) and wait until it is first used.
     Invite {
         #[arg(long)]
         no_qr: bool,

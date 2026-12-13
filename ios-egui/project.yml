@@ -18,6 +18,8 @@ targets:
         DEVELOPMENT_TEAM: F8G5J99DRV
         SWIFT_VERSION: "6.0"
         MARKETING_VERSION: ${BRUMM_VERSION}
+        # Host of the web client, whose https invite links open the app (build.sh, deploy/.env).
+        BRUMM_LINK_DOMAIN: ${BRUMM_LINK_DOMAIN}
         CURRENT_PROJECT_VERSION: 1
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES

@@ -30,6 +30,14 @@
 
 	respond /health 200
 
+	# Universal links: iOS opens https invite links (/invite#<payload>) in the app. Without the
+	# app, the same link opens the web client, which reads the payload from the fragment.
+	handle /.well-known/apple-app-site-association {
+		header Content-Type application/json
+		respond `{"applinks":{"details":[{"appIDs":["{$APPLE_APP_ID}"],"components":[{"/":"/invite"}]}]}}`
+	}
+	rewrite /invite /index.html
+
 	# Push gateway (docker-compose.yml, profile push); 502 where it is not deployed.
 	handle /v1/push {
 		reverse_proxy push:8080

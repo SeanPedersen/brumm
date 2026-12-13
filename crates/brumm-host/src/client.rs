@@ -227,7 +227,7 @@ impl Handle {
         .await
     }
 
-    /// A single-use `brumm://invite/` link.
+    /// An invite link for anyone, valid for 7 days.
     pub async fn create_invite(&self) -> Result<String> {
         self.request(
             Command::CreateInvite,
@@ -241,7 +241,8 @@ impl Handle {
         .await
     }
 
-    /// Accepts an invite link; the inviting device must be online.
+    /// Accepts an invite link. Fails if the inviter is offline: the request then waits in its
+    /// mailbox, and the inviter becomes a contact (`Event::ContactAdded`) once it is online.
     pub async fn accept_invite(&self, link: &str) -> Result<ContactView> {
         let inviter = Invite::from_link(link)
             .context("invalid invite link")?
@@ -253,6 +254,16 @@ impl Handle {
             NETWORK_TIMEOUT,
             |event| match event {
                 Event::ContactAdded(contact) if contact.user_key == inviter => Some(Ok(contact)),
+                Event::PendingContacts(pending)
+                    if pending
+                        .iter()
+                        .any(|contact| contact.user_key == inviter && contact.posted) =>
+                {
+                    Some(Err(anyhow!(
+                        "the inviter is offline: the request waits in its mailbox and the \
+                         contact is added once it is online"
+                    )))
+                }
                 Event::Error(error) => Some(Err(anyhow!(error))),
                 _ => None,
             },

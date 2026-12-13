@@ -24,6 +24,12 @@ cargo_dir=$(print -r -- "$metadata" | python3 -c 'import json,sys; print(json.lo
 # The app version comes from the Cargo workspace (read by project.yml).
 export BRUMM_VERSION=$(print -r -- "$metadata" | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "brumm-app"))')
 
+# Universal links: the web client's host from PUBLIC_URL in the gitignored deploy/.env (the
+# core compiles the same URL into invite links, crates/brumm-core/build.rs).
+public_url=${BRUMM_WEB_URL:-$(sed -n 's/^PUBLIC_URL=//p' deploy/.env 2>/dev/null || true)}
+export BRUMM_LINK_DOMAIN=${${public_url#*://}%%/*}
+[[ -n $BRUMM_LINK_DOMAIN ]] || print -u2 "warning: no PUBLIC_URL in deploy/.env, invite links stay brumm://"
+
 mkdir -p "ios-egui/Generated/$rust_target"
 cp -c "$cargo_dir/$rust_target/$out/libbrumm_app.a" "ios-egui/Generated/$rust_target/libbrumm_app.a"
 xcodegen generate --spec ios-egui/project.yml

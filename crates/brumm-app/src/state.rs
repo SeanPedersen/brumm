@@ -15,8 +15,8 @@ use std::{
 use brumm_core::{
     api::{
         CallView, Command, ContactView, ConversationId, DeviceView, Event, GroupId,
-        GroupInvitationView, GroupView, MemberView, MessageView, ProfileView, Retention,
-        RetentionView, Trust,
+        GroupInvitationView, GroupView, MemberView, MessageView, PendingContactView, ProfileView,
+        Retention, RetentionView, Trust,
     },
     identity::UserKey,
     wire::MessageId,
@@ -106,6 +106,8 @@ pub struct AppState {
     /// Shown once right after identity creation so the user can write it down.
     pub seed_phrase_to_show: Option<String>,
     pub invite_link: Option<String>,
+    /// Inviters whose invite we accepted, still to answer (oldest first).
+    pub pending_contacts: Vec<PendingContactView>,
     /// Shown while this fresh device waits to be linked.
     pub link_ticket: Option<String>,
     pub devices: Vec<DeviceView>,
@@ -575,6 +577,13 @@ impl AppState {
             }
             Event::DefaultRetention(retention) => self.default_retention = retention,
             Event::PinnedChats(chats) => self.pinned = chats.into_iter().collect(),
+            Event::PendingContacts(pending) => {
+                // An accept that went to the inviter's mailbox is done here; the row waits.
+                if pending.iter().any(|contact| contact.posted) {
+                    self.connecting = false;
+                }
+                self.pending_contacts = pending;
+            }
             Event::GroupInvitations(invitations) => self.invitations = invitations,
             Event::CallChanged(call) => self.call = Some(call),
             Event::Members {

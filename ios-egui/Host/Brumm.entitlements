@@ -4,5 +4,9 @@
 <dict>
 	<key>aps-environment</key>
 	<string>$(BRUMM_APS_ENVIRONMENT)</string>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:$(BRUMM_LINK_DOMAIN)</string>
+	</array>
 </dict>
 </plist>

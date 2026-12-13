@@ -29,6 +29,8 @@ pub struct BrummApp {
     voice: ui::voice::VoiceUi,
     #[cfg(target_os = "ios")]
     push: crate::ios_push::PushRegistration,
+    /// An invite link the app was opened with, kept until the main screen can show it.
+    opened_invite: Option<String>,
 }
 
 impl BrummApp {
@@ -67,6 +69,7 @@ impl BrummApp {
             sound: ui::sound::SoundUi,
             #[cfg(target_os = "ios")]
             push: Default::default(),
+            opened_invite: None,
         }
     }
 }
@@ -95,6 +98,9 @@ impl eframe::App for BrummApp {
                 _ => {}
             }
             self.state.apply(event, ctx);
+        }
+        if let Some(link) = crate::invite_links::take_opened() {
+            self.opened_invite = Some(link);
         }
         if crate::page::take_resumed() {
             self.core.send(Command::Resume);
@@ -155,6 +161,9 @@ impl eframe::App for BrummApp {
                 &mut commands,
             ),
             Phase::Main => {
+                if let Some(link) = self.opened_invite.take() {
+                    self.view.add_contact.open_with(link);
+                }
                 ui::call::show_bar(
                     ui,
                     &mut self.state,

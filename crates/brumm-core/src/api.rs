@@ -251,6 +251,11 @@ pub enum Command {
         conversation: ConversationId,
         pinned: bool,
     },
+    /// Stops waiting for an inviter whose invite we accepted; a late answer is then ignored.
+    /// Answered with [`Event::PendingContacts`].
+    CancelPendingContact {
+        user_key: UserKey,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -409,6 +414,9 @@ pub enum Event {
     /// The chats pinned on this device (replaces the previous set). Sent right after
     /// [`Event::Ready`] and after every [`Command::SetPinned`].
     PinnedChats(Vec<ConversationId>),
+    /// Invites we accepted whose inviter has not answered yet, oldest first (replaces the
+    /// previous list). Sent right after [`Event::Ready`] and whenever it changes.
+    PendingContacts(Vec<PendingContactView>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -527,6 +535,16 @@ pub struct ContactView {
     pub fingerprint: String,
     pub trust: Trust,
     pub added_at_ms: u64,
+}
+
+/// An inviter we are waiting for: it gets our Hello once it is online.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingContactView {
+    pub user_key: UserKey,
+    pub display_name: String,
+    pub since_ms: u64,
+    /// The Hello waits in the inviter's mailbox (it was offline); `false` while still trying.
+    pub posted: bool,
 }
 
 /// The current call, as the UI shows it.

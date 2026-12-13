@@ -15,7 +15,7 @@ use super::Node;
 use crate::{
     api::{ConversationId, DeliveryStatus, Direction, Event, Trust},
     clock::now_ms,
-    crypto::Sealed,
+    crypto::{self, Sealed},
     identity::{DeviceList, UserKey},
     mailbox::{self, MailboxDelivery},
     store::{PendingEnvelope, SeenCiphertext},
@@ -62,6 +62,14 @@ impl Node {
     pub(super) fn receive_letter(&mut self, letter: MailboxDelivery) -> Result<()> {
         let posted_at_secs = mailbox::letter_mark_secs(letter.posted_at_secs, now_ms());
         self.store.advance_mailbox_since(posted_at_secs)?;
+        if let Some(invite_secret) = letter.invite_secret {
+            return self.receive_hello_letter(
+                letter.from,
+                invite_secret,
+                &letter.sealed,
+                letter.posted_at_secs,
+            );
+        }
         let processed = match self.receive_sealed(letter.from, &letter.sealed, Via::Mailbox) {
             Ok(processed) => processed,
             // A local failure, not the user's concern: a decrypted envelope stays pending and
@@ -99,7 +107,7 @@ impl Node {
             self.store.device_owner(&from)?,
             self.store.device_entry(&from)?,
         ) else {
-            return Ok(rejected(RejectReason::UnknownSender));
+            return self.receive_from_inviter(from, sealed, via);
         };
         let hash = *blake3::hash(&sealed.ciphertext).as_bytes();
         let plaintext = match self.store.seen_ciphertext(&hash)? {
@@ -135,6 +143,58 @@ impl Node {
         self.process_plaintext(&hash, owner, &pending)
     }
 
+    /// An envelope from a device that is no contact yet: only an inviter whose invite we
+    /// accepted may send, on the session our Hello opened. Its `HelloAck` makes it a contact;
+    /// anything it sent after that but that arrived first stays pending until then.
+    fn receive_from_inviter(
+        &mut self,
+        from: EndpointId,
+        sealed: &Sealed,
+        via: Via,
+    ) -> Result<Processed> {
+        // The sender retries later; a letter's envelope is kept below and applied then.
+        let try_later = Processed {
+            reply: Reply::Rejected(RejectReason::TryLater),
+            wants_receipt: false,
+        };
+        let Some(pending) = self.store.pending_hello(&from)? else {
+            return Ok(Processed {
+                reply: Reply::Rejected(RejectReason::UnknownSender),
+                wants_receipt: false,
+            });
+        };
+        let hash = *blake3::hash(&sealed.ciphertext).as_bytes();
+        if self.store.seen_ciphertext(&hash)?.is_some() {
+            return Ok(try_later);
+        }
+        let crypto = &self.me()?.crypto;
+        let mut session = crypto.unpickle_session(&pending.session)?;
+        let Ok(plaintext) = crypto::open(&mut session, sealed) else {
+            tracing::info!(%from, "an envelope from the inviter does not open on our hello's session");
+            return Ok(try_later);
+        };
+        self.store
+            .update_pending_hello_session(&from, &crypto.pickle_session(&session))?;
+        let envelope: Envelope = wire::decode(&plaintext)?;
+        let held = PendingEnvelope {
+            from,
+            plaintext,
+            via_mailbox: via == Via::Mailbox,
+        };
+        self.store
+            .remember_ciphertext(&hash, &envelope.id, &held, now_ms())?;
+        let Payload::HelloAck(profile) = envelope.payload else {
+            return Ok(try_later);
+        };
+        self.complete_invite(&pending.invite, session, &profile)?;
+        self.store.ciphertext_processed(&hash)?;
+        self.retry_pending_envelopes()?;
+        Ok(Processed {
+            reply: Reply::Ack { id: envelope.id },
+            wants_receipt: true,
+        })
+    }
+
     /// Applies a decrypted envelope. Kept as pending until that succeeded: its message key is
     /// used up, so a retry cannot decrypt it again.
     fn process_plaintext(
@@ -161,7 +221,10 @@ impl Node {
         }
         for (hash, pending) in self.store.pending_envelopes()? {
             let Some(owner) = self.store.device_owner(&pending.from)? else {
-                self.store.ciphertext_processed(&hash)?;
+                // Held for an inviter's answer (see `receive_from_inviter`), else dropped.
+                if self.store.pending_hello(&pending.from)?.is_none() {
+                    self.store.ciphertext_processed(&hash)?;
+                }
                 continue;
             };
             let processed = match self.process_plaintext(&hash, owner, &pending) {

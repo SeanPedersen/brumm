@@ -48,7 +48,19 @@ final class BrummSceneDelegate: UIResponder, UIWindowSceneDelegate {
         _ scene: UIScene, willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
+        OpenedLink.receive(contexts: connectionOptions.urlContexts)
+        connectionOptions.userActivities.forEach(OpenedLink.receive(activity:))
         guard let windowScene = scene as? UIWindowScene else { return }
         SceneAttachment.shared.connect(windowScene)
+    }
+
+    /// A brumm:// link while running.
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        OpenedLink.receive(contexts: URLContexts)
+    }
+
+    /// A universal link while running.
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        OpenedLink.receive(activity: userActivity)
     }
 }
