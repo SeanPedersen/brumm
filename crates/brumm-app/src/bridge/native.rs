@@ -108,11 +108,16 @@ impl CoreBridge {
     /// Sends `command` whenever the OS suspends the app (iOS: to the background), right away and
     /// without a frame (see the vendored eframe's `on_suspended`).
     pub fn send_on_suspend(&self, command: Command) {
-        let Some(commands) = self.commands.clone() else {
+        let Some(commands) = &self.commands else {
             return;
         };
+        // Weak: a strong sender kept by eframe would keep the channel open, so the core
+        // would never see the stop of [`Self::shut_down`] and every exit hit `EXIT_WAIT`.
+        let commands = commands.downgrade();
         eframe::on_suspended(Box::new(move || {
-            let _ = commands.send(command.clone());
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands.send(command.clone());
+            }
         }));
     }
 

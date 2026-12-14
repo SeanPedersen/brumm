@@ -170,6 +170,9 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             EventResult::CloseRequested => {
                 // The windows need to be dropped whilst the event loop is running to allow for proper cleanup.
                 self.winit_app.save_and_destroy();
+                // brumm patch: exit now. Upstream waits for the next window event, which only
+                // comes by chance once the window is gone (seconds, or never on an idle Wayland).
+                exit = true;
                 event_result
             }
         });
