@@ -254,6 +254,8 @@ enum Outcome {
         reply: Result<Reply>,
     },
     MailboxReady(Arc<Mailbox>),
+    /// A mailbox relay came (back) up.
+    RelaysUp,
     /// A group unit reached a gossip neighbour or a relay (or neither).
     GroupPublished {
         group: GroupId,
@@ -690,6 +692,10 @@ impl Node {
                 reply,
             } => self.finish_direct(device, sealed_at_ms, reply),
             Outcome::MailboxReady(mailbox) => {
+                let outcomes = self.outcomes_tx.clone();
+                mailbox.on_relays_up(Box::new(move || {
+                    let _ = outcomes.send(Outcome::RelaysUp);
+                }));
                 if let Some(me) = self.me.as_mut() {
                     me.mailbox = Some(mailbox);
                 }
@@ -697,6 +703,7 @@ impl Node {
                 // Group units that found neither a neighbour nor a mailbox go to the relays now.
                 self.drain_groups()
             }
+            Outcome::RelaysUp => self.relays_up(),
             Outcome::GroupPublished {
                 group,
                 id,

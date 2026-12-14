@@ -51,6 +51,7 @@ use crate::{
     wire::{self, InviteSecret},
 };
 
+mod keeper;
 mod pace;
 mod parts;
 
@@ -196,7 +197,14 @@ pub struct Mailbox {
     log_tags: GroupTags,
     /// Shared by every post of this client (see [`pace`]).
     pace: Mutex<Pace>,
+    /// Kept on every relay that connects, also later ([`keeper`]).
+    wanted: keeper::Wanted,
+    /// Called when a relay came (back) up ([`Self::on_relays_up`]).
+    relays_up: Mutex<Option<RelaysUp>>,
 }
+
+/// See [`Mailbox::on_relays_up`].
+pub type RelaysUp = Box<dyn Fn() + Send + Sync>;
 
 impl Mailbox {
     /// Connects to our relays and streams letters for our inbox (posted after `since_secs`)
@@ -220,7 +228,6 @@ impl Mailbox {
 
         let mut notifications = client.notifications();
         let inbox_public = inbox.public_key();
-        subscribe_inbox(&client, inbox_public, since_secs).await?;
 
         let group_tags = GroupTags::default();
         let tags = group_tags.clone();
@@ -272,14 +279,49 @@ impl Mailbox {
                 }
             }
         });
-        Ok(Arc::new(Self {
+        let mailbox = Arc::new(Self {
             client,
             inbox: inbox_public,
             relays: relays.to_vec(),
             group_tags,
             log_tags,
             pace: Mutex::default(),
-        }))
+            wanted: Mutex::default(),
+            relays_up: Mutex::default(),
+        });
+        mailbox
+            .keep_subscribed(
+                SubscriptionId::new(INBOX_SUBSCRIPTION_ID),
+                inbox_filter(inbox_public, since_secs),
+            )
+            .await
+            .context("subscribe to inbox")?;
+        keeper::spawn(Arc::downgrade(&mailbox));
+        Ok(mailbox)
+    }
+
+    /// Calls `callback` whenever a relay came (back) up: posts that failed while it was down
+    /// can go now.
+    pub fn on_relays_up(&self, callback: RelaysUp) {
+        *self.relays_up.lock().expect("lock poisoned") = Some(callback);
+    }
+
+    /// Listens with `filter` under `id`, replacing its previous filter, now and on every relay
+    /// that connects later (see [`keeper`]).
+    async fn keep_subscribed(&self, id: SubscriptionId, filter: Filter) -> Result<()> {
+        self.wanted
+            .lock()
+            .expect("lock poisoned")
+            .insert(id.clone(), filter.clone());
+        // nostr-sdk refuses a known id instead of replacing its filter. Not subscribed yet is fine.
+        let _ = self.client.unsubscribe(&id).await;
+        self.client.subscribe(filter).with_id(id).await?;
+        Ok(())
+    }
+
+    async fn stop_listening(&self, id: &SubscriptionId) {
+        self.wanted.lock().expect("lock poisoned").remove(id);
+        let _ = self.client.unsubscribe(id).await;
     }
 
     /// Listens for group letters under exactly these tags (posted after `since_secs`).
@@ -291,19 +333,16 @@ impl Mailbox {
             .collect();
         let id = SubscriptionId::new(GROUP_SUBSCRIPTION_ID);
         if publics.is_empty() {
-            let _ = self.client.unsubscribe(&id).await;
+            self.stop_listening(&id).await;
             return Ok(());
         }
         let mut filter = Filter::new().kind(Kind::GiftWrap).pubkeys(publics);
         if let Some(since) = since_secs {
             filter = filter.since(Timestamp::from(since.saturating_sub(SINCE_MARGIN_SECS)));
         }
-        self.client
-            .subscribe(filter)
-            .with_id(id)
+        self.keep_subscribed(id, filter)
             .await
-            .context("subscribe to group tags")?;
-        Ok(())
+            .context("subscribe to group tags")
     }
 
     /// Listens for log chunk letters under these tags (posted after `since_secs`).
@@ -315,7 +354,7 @@ impl Mailbox {
             .collect();
         let id = SubscriptionId::new(LOG_SUBSCRIPTION_ID);
         if publics.is_empty() {
-            let _ = self.client.unsubscribe(&id).await;
+            self.stop_listening(&id).await;
             return Ok(());
         }
         let filter = Filter::new()
@@ -324,12 +363,9 @@ impl Mailbox {
             .since(Timestamp::from(
                 since_secs.saturating_sub(SINCE_MARGIN_SECS),
             ));
-        self.client
-            .subscribe(filter)
-            .with_id(id)
+        self.keep_subscribed(id, filter)
             .await
-            .context("subscribe to log chunks")?;
-        Ok(())
+            .context("subscribe to log chunks")
     }
 
     /// Posts one group unit under `tag` to our relays and `extra_relays` (other members').
@@ -455,7 +491,12 @@ impl Mailbox {
     pub async fn reconnect(&self, since_secs: Option<u64>) -> Result<()> {
         self.client.disconnect().await;
         self.client.connect().and_wait(CONNECT_WAIT).await;
-        subscribe_inbox(&self.client, self.inbox, since_secs).await
+        self.keep_subscribed(
+            SubscriptionId::new(INBOX_SUBSCRIPTION_ID),
+            inbox_filter(self.inbox, since_secs),
+        )
+        .await
+        .context("subscribe to inbox")
     }
 
     pub async fn shutdown(&self) {
@@ -463,17 +504,12 @@ impl Mailbox {
     }
 }
 
-async fn subscribe_inbox(client: &Client, inbox: PublicKey, since_secs: Option<u64>) -> Result<()> {
-    let mut filter = Filter::new().kind(Kind::GiftWrap).pubkey(inbox);
-    if let Some(since) = since_secs {
-        filter = filter.since(Timestamp::from(since.saturating_sub(SINCE_MARGIN_SECS)));
+fn inbox_filter(inbox: PublicKey, since_secs: Option<u64>) -> Filter {
+    let filter = Filter::new().kind(Kind::GiftWrap).pubkey(inbox);
+    match since_secs {
+        Some(since) => filter.since(Timestamp::from(since.saturating_sub(SINCE_MARGIN_SECS))),
+        None => filter,
     }
-    client
-        .subscribe(filter)
-        .with_id(SubscriptionId::new(INBOX_SUBSCRIPTION_ID))
-        .await
-        .context("subscribe to inbox")?;
-    Ok(())
 }
 
 fn seal_letter(to: &MailboxAddress, letter: Letter) -> Result<Vec<Event>> {

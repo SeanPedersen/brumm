@@ -140,6 +140,13 @@ impl Node {
         Ok(())
     }
 
+    /// A mailbox relay came (back) up: posts that failed while none was reachable go now
+    /// instead of after their backoff.
+    pub(super) fn relays_up(&mut self) -> Result<()> {
+        self.posting.retry = None;
+        self.pump_posts()
+    }
+
     pub(super) fn finish_mailboxing(
         &mut self,
         device: EndpointId,

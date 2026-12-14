@@ -210,6 +210,83 @@ async fn notes_show_sent_then_delivered_like_any_chat() {
     laptop.delivered(note).await;
 }
 
+/// A mailbox started while its relay is unreachable (no network at launch) still hears letters
+/// once the relay comes up: nostr-sdk drops a subscription it could not send, so the mailbox
+/// has to subscribe again itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inbox_started_offline_receives_once_the_relay_is_up() {
+    /// The reader's relay reconnect and the keeper's check both have to pass.
+    const ARRIVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let relays = vec![format!("ws://127.0.0.1:{port}")];
+    let reader_secret = [23; 32];
+    let (letters_tx, mut letters) = tokio::sync::mpsc::channel(4);
+    let (group_tx, _group_letters) = tokio::sync::mpsc::channel(4);
+    let _reader = Mailbox::start(&reader_secret, &relays, None, letters_tx, group_tx)
+        .await
+        .unwrap();
+
+    let relay = nostr_sdk::prelude::LocalRelayBuilder::default()
+        .addr(std::net::Ipv4Addr::LOCALHOST.into())
+        .port(port)
+        .build();
+    relay.run().await.unwrap();
+    let (writer_tx, _writer_letters) = tokio::sync::mpsc::channel(4);
+    let (writer_group_tx, _writer_group) = tokio::sync::mpsc::channel(4);
+    let writer = Mailbox::start(&[24; 32], &relays, None, writer_tx, writer_group_tx)
+        .await
+        .unwrap();
+    let to = mailbox::address(&reader_secret, relays.clone());
+    let from = iroh::SecretKey::generate().public();
+    let sealed = Sealed {
+        message_type: 1,
+        ciphertext: vec![9; 64],
+    };
+    writer.post(&to, from, sealed.clone()).await.unwrap();
+    let delivery = tokio::time::timeout(ARRIVAL_TIMEOUT, letters.recv())
+        .await
+        .expect("letter once the relay is up")
+        .expect("open channel");
+    assert_eq!((delivery.from, delivery.sealed), (from, sealed));
+}
+
+/// New group tags (a new epoch) replace the old filter: letters under the new tag arrive.
+/// nostr-sdk refuses a subscription id it already knows instead of replacing its filter.
+#[tokio::test(flavor = "multi_thread")]
+async fn changed_group_tags_hear_the_new_tag() {
+    const ARRIVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    let (_relay, relays) = local_relay().await;
+    let (letters_tx, _letters) = tokio::sync::mpsc::channel(4);
+    let (group_tx, mut group_letters) = tokio::sync::mpsc::channel(4);
+    let reader = Mailbox::start(&[25; 32], &relays, None, letters_tx, group_tx)
+        .await
+        .unwrap();
+    let old_epoch = nostr_sdk::prelude::Keys::generate();
+    let new_epoch = nostr_sdk::prelude::Keys::generate();
+    reader.set_group_tags(vec![old_epoch], None).await.unwrap();
+    reader
+        .set_group_tags(vec![new_epoch.clone()], None)
+        .await
+        .unwrap();
+
+    let (writer_tx, _writer_letters) = tokio::sync::mpsc::channel(4);
+    let (writer_group_tx, _writer_group) = tokio::sync::mpsc::channel(4);
+    let writer = Mailbox::start(&[26; 32], &relays, None, writer_tx, writer_group_tx)
+        .await
+        .unwrap();
+    let unit = b"a unit of the new epoch".to_vec();
+    writer.post_group(&new_epoch, &unit, &[]).await.unwrap();
+    let letter = tokio::time::timeout(ARRIVAL_TIMEOUT, group_letters.recv())
+        .await
+        .expect("group letter under the new tag")
+        .expect("open channel");
+    assert_eq!(letter.unit, unit);
+}
+
 /// A reconnect (what a browser tab does when it comes back) keeps the inbox subscription alive:
 /// a letter posted afterwards still arrives.
 #[tokio::test(flavor = "multi_thread")]

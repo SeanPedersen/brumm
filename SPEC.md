@@ -390,7 +390,8 @@ and `relay.primal.net` (each device publishes its own list, max 3).
 
 - Each device has an **inbox key**: `secp256k1(blake3::derive_key(ctx, device_secret))`. Its public half and
   the relay list (`MailboxAddress`) are part of the signed `DeviceEntry`, so contacts know where to post.
-- **Posting** happens when a direct delivery attempt finds the device unreachable (connect timeout 5 s). The *same* Olm
+- **Posting** happens when a direct delivery attempt finds the device unreachable (connect timeout 5 s), and for a phone
+  woken by push (`ios`) already when no direct ack came within 2 s. The *same* Olm
   ciphertext from the outbox is posted **once** as a letter:
   - kind 1059 (gift wrap), signed by a **fresh random key** per letter
   - tag `p` = recipient inbox key; NIP-40 `expiration` = now + 14 days
@@ -405,6 +406,10 @@ and `relay.primal.net` (each device publishes its own list, max 3).
   Message status becomes **Sent** (✔). Direct retries continue meanwhile.
 - **Fetching**: each device subscribes to `kind 1059, #p = inbox key, since = last letter − 10 min`
   (stored). Letters are verified and decrypted, then processed exactly like direct frames (same dedupe).
+  Every subscription (inbox, group tags, log chunks) is kept by the mailbox, not only by nostr-sdk: a relay that
+  connects without one (it was unreachable when subscribing, e.g. no network at launch) is subscribed again within
+  5 s, and a changed filter replaces the old one (unsubscribe, then subscribe: nostr-sdk refuses a known id). A relay
+  that comes (back) up also lets posts that failed meanwhile go at once instead of after their backoff.
 - **Receipts**: a processed letter is answered with `Payload::Receipt([envelope ids])` to the sender
   device through the normal outbox, so directly if possible and otherwise via the sender's mailbox. A receipt counts as the
   ack: the outbox row is dropped, and the message becomes **Delivered** (✔✔). Receipts are never receipted,
