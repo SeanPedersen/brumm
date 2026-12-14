@@ -104,5 +104,5 @@ Data dir: `~/.local/share/brumm/profiles/<profile>/` (Linux): `brumm.db`, `windo
 (desktop log, `logging.rs`: daily rotation, last 7 kept, same `RUST_LOG` filter as stdout; not removed by Log out).
 
 ## Stack
-Rust 2024 · iroh 1.5 · iroh-gossip · hpke · chacha20poly1305 · eframe/egui 0.37 · pulldown-cmark 0.13 · tokio · rusqlite (bundled) · postcard · ed25519-dalek 3 ·
+Rust 2024 · iroh 1.7 (post-quantum X25519MLKEM768 handshake by default) · iroh-gossip · hpke · chacha20poly1305 · eframe/egui 0.37 · pulldown-cmark 0.13 · tokio · rusqlite (bundled) · postcard · ed25519-dalek 3 ·
 bip39 · blake3 · qrcode · jiff. vodozemac 0.11 · nostr-sdk / nostr 0.45 (NIP-44; `local-relay` for tests). Planned: keyring + SQLCipher (M5).
