@@ -304,6 +304,8 @@ impl<T: WinitApp> WinitAppWrapper<T> {
 impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         profiling::scope!("Event::Suspended");
+        // brumm patch: see `lifecycle`.
+        super::lifecycle::note_suspended();
 
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = self.winit_app.suspended(event_loop);

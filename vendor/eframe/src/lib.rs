@@ -196,7 +196,7 @@ pub use native::macos::WindowChromeMetrics;
 /// brumm patch: see `native::lifecycle`.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
-pub use native::lifecycle::take_resumed;
+pub use native::lifecycle::{on_suspended, take_resumed};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]

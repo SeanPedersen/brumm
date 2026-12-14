@@ -391,7 +391,8 @@ and `relay.primal.net` (each device publishes its own list, max 3).
 - Each device has an **inbox key**: `secp256k1(blake3::derive_key(ctx, device_secret))`. Its public half and
   the relay list (`MailboxAddress`) are part of the signed `DeviceEntry`, so contacts know where to post.
 - **Posting** happens when a direct delivery attempt finds the device unreachable (connect timeout 5 s), and for a phone
-  woken by push (`ios`) already when no direct ack came within 2 s. The *same* Olm
+  woken by push (`ios`) already when no direct ack came within 2 s. An app going to the background (iOS may suspend
+  it any moment) posts everything not yet on the relays at once, also the copies for its own devices. The *same* Olm
   ciphertext from the outbox is posted **once** as a letter:
   - kind 1059 (gift wrap), signed by a **fresh random key** per letter
   - tag `p` = recipient inbox key; NIP-40 `expiration` = now + 14 days

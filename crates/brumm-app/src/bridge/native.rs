@@ -105,6 +105,17 @@ impl CoreBridge {
         }
     }
 
+    /// Sends `command` whenever the OS suspends the app (iOS: to the background), right away and
+    /// without a frame (see the vendored eframe's `on_suspended`).
+    pub fn send_on_suspend(&self, command: Command) {
+        let Some(commands) = self.commands.clone() else {
+            return;
+        };
+        eframe::on_suspended(Box::new(move || {
+            let _ = commands.send(command.clone());
+        }));
+    }
+
     pub fn drain(&mut self) -> impl Iterator<Item = Event> + '_ {
         std::iter::from_fn(|| self.events.try_recv().ok())
     }

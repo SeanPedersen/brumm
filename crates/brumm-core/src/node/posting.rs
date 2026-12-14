@@ -140,6 +140,20 @@ impl Node {
         Ok(())
     }
 
+    /// [`crate::api::Command::Background`]: posts every envelope not on the relays yet, and the
+    /// pending group units, now: a suspended app would leave them in its outbox (also the
+    /// copies for our other devices) until it is opened again.
+    pub(super) fn post_undelivered_now(&mut self) -> Result<()> {
+        if self.me.as_ref().is_none_or(|me| me.mailbox.is_none()) {
+            return Ok(());
+        }
+        self.posting.retry = None;
+        for (device, envelope_id) in self.store.outbox_keys()? {
+            self.post_to_mailbox(device, envelope_id)?;
+        }
+        self.drain_groups()
+    }
+
     /// A mailbox relay came (back) up: posts that failed while none was reachable go now
     /// instead of after their backoff.
     pub(super) fn relays_up(&mut self) -> Result<()> {

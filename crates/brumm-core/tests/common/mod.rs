@@ -191,6 +191,12 @@ impl TestNode {
         self.stop().await.start()
     }
 
+    /// Halts the node at once, without the shutdown drain: an app the OS suspended and never
+    /// wakes again.
+    pub fn freeze(self) {
+        self.task.abort();
+    }
+
     /// Stops the node ("goes offline"); keep the result to start it again later.
     pub async fn stop(self) -> Stopped {
         let Self {

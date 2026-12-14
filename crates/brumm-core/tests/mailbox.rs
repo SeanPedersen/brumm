@@ -4,7 +4,7 @@
 mod common;
 
 use brumm_core::{
-    api::{Command, DeliveryStatus, Event},
+    api::{Command, DeliveryStatus, Direction, Event},
     crypto::Sealed,
     mailbox::{self, Mailbox},
 };
@@ -185,6 +185,32 @@ async fn a_message_sent_just_before_quitting_still_reaches_the_offline_contact()
     let mut bob = bob_offline.start();
     bob.ready().await;
     assert_eq!(bob.received_text().await, "sent on the way out");
+}
+
+/// Going to the background hands what is not delivered yet to the relays at once, also the
+/// copy for our own offline device: a phone suspended before its direct attempt failed (that
+/// takes a connect timeout) would otherwise keep it until it is opened again.
+#[tokio::test(flavor = "multi_thread")]
+async fn going_to_the_background_hands_undelivered_copies_to_the_relays() {
+    /// Shorter than the direct attempt's connect timeout.
+    const SUSPENDED_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+    let (_relay, relays) = local_relay().await;
+    let mut phone = TestNode::spawn_with("background-phone", relays.clone());
+    let notes = phone.create_identity("Alice").await;
+    let mut laptop = TestNode::spawn_with("background-laptop", relays);
+    phone.link(&mut laptop, 2).await;
+    let laptop_offline = laptop.stop().await;
+
+    phone.send_text(notes, "written just before locking the phone").await;
+    phone.send(Command::Background);
+    tokio::time::sleep(SUSPENDED_AFTER).await;
+    phone.freeze();
+
+    let mut laptop = laptop_offline.start();
+    assert_eq!(
+        laptop.message_added(Direction::Outgoing).await,
+        "written just before locking the phone"
+    );
 }
 
 /// Notes tick like every chat: ✓ once the relay holds it for the other device, ✓✓ once that

@@ -273,6 +273,9 @@ pub enum Command {
     DeclineContactRequest {
         user_key: UserKey,
     },
+    /// The app goes to the background, where the OS may suspend it any moment (iOS): what is
+    /// not delivered yet goes to the mailboxes now instead of after a failed direct attempt.
+    Background,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

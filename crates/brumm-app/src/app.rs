@@ -50,6 +50,8 @@ impl BrummApp {
             cc.egui_ctx.add_glyph_rasterizer(rasterizer);
         }
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        #[cfg(not(target_family = "wasm"))]
+        core.send_on_suspend(Command::Background);
         Self {
             core,
             state: AppState::default(),
