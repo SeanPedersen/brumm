@@ -53,7 +53,7 @@ CLI/daemon protocol: **crates/brumm-cli/protocol.md**. Deploy: `deploy/`.
 - Closing the window must not wait for the shutdown drain: answer the close request, stop the core, close when it reports stopped.
   Linux closes at once (Wayland cannot hide a window) and `main` waits for the drain after the window is gone.
   Never keep a strong `Command` sender outside `CoreBridge`: the core stops only when the channel closes.
-- Vendored patches (`vendor/egui-winit`, `vendor/eframe`, marked "brumm patch") are load-bearing: Wayland link opening, Ctrl+V file paste, iOS autocorrect context, `eframe::take_resumed` / `on_suspended` (iOS back from / going to the background → `Command::Resume` / `Background`), exit right after the root window closes.
+- Vendored patches (`vendor/egui-winit`, `vendor/eframe`, marked "brumm patch") are load-bearing: Wayland link opening, Ctrl+V file paste, iOS autocorrect context, iOS soft-keyboard Return → `Key::Enter`, `eframe::take_resumed` / `on_suspended` (iOS back from / going to the background → `Command::Resume` / `Background`), exit right after the root window closes.
 - Emoji: the system color emoji font goes after text fonts and before discovered fallbacks. iOS
   draws them with CoreText instead (egui cannot decode Apple's `emjc` bitmaps).
 
