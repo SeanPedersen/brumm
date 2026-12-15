@@ -449,6 +449,7 @@ fn menu_button(
             view.devices.open = true;
             ui.close();
         }
+        background_items(ui, view);
         ui.separator();
         if ui
             .button(egui::RichText::new("Log out…").color(theme::DANGER))
@@ -459,6 +460,26 @@ fn menu_button(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), version_label);
     });
+}
+
+/// Desktop: whether closing the window keeps brumm running, and a way to quit it then.
+fn background_items(ui: &mut egui::Ui, view: &mut ViewState) {
+    let Some(mut enabled) = view.background else {
+        return;
+    };
+    if ui
+        .checkbox(&mut enabled, "Keep running in background")
+        .on_hover_text(
+            "Closing the window keeps brumm in the tray, receiving messages and showing notifications",
+        )
+        .changed()
+    {
+        view.background_requested = Some(enabled);
+    }
+    if enabled && ui.button("Quit brumm").clicked() {
+        view.quit_requested = true;
+        ui.close();
+    }
 }
 
 /// Returns the chat the user clicked, if any.

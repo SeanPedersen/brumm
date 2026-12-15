@@ -7,7 +7,6 @@
 
 mod app;
 mod bridge;
-mod closing;
 mod history;
 mod invite_links;
 mod ios_entry;

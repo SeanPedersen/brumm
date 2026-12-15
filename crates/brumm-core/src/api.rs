@@ -276,6 +276,10 @@ pub enum Command {
     /// The app goes to the background, where the OS may suspend it any moment (iOS): what is
     /// not delivered yet goes to the mailboxes now instead of after a failed direct attempt.
     Background,
+    /// A UI attached to an already running core (desktop window of `brumm --background`): emits
+    /// the startup snapshot again ([`Event::Ready`] and the events sent right after it, plus the
+    /// running call). Reads only; nothing is sent to the network.
+    Resync,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

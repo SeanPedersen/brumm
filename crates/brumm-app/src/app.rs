@@ -19,9 +19,9 @@ pub struct BrummApp {
     /// The browser owns the tab size; only the desktop window remembers its size.
     #[cfg(not(target_family = "wasm"))]
     window_size: WindowSize,
-    /// Hides the window on close and keeps it alive until the core's drain is over.
-    #[cfg(not(target_family = "wasm"))]
-    closing: crate::closing::Closing,
+    /// Focus, show/close requests and settings exchanged with `brumm --background`.
+    #[cfg(desktop)]
+    window_link: crate::desktop::window::WindowLink,
     previews: PreviewLoader,
     /// Sound settings: outlive the view state (a log-out keeps them).
     sound: ui::sound::SoundUi,
@@ -58,8 +58,8 @@ impl BrummApp {
             view: ui::ViewState::default(),
             #[cfg(not(target_family = "wasm"))]
             window_size,
-            #[cfg(not(target_family = "wasm"))]
-            closing: Default::default(),
+            #[cfg(desktop)]
+            window_link: Default::default(),
             previews: PreviewLoader::start(),
             #[cfg(not(target_family = "wasm"))]
             voice: ui::voice::VoiceUi::new(sound.clone()),
@@ -84,7 +84,13 @@ impl eframe::App for BrummApp {
             let size = ctx.input(|input| input.viewport_rect().size());
             self.window_size.observe(size);
             self.window_size.flush_if_due();
-            self.closing.tick(ctx, &mut self.core);
+        }
+        #[cfg(desktop)]
+        if self.core.take_reattached() {
+            // A new daemon: its `Ready` rebuilds everything.
+            self.state = AppState::default();
+            self.view = ui::ViewState::default();
+            self.voice.reset();
         }
         for event in self.core.drain() {
             match event {
@@ -101,6 +107,9 @@ impl eframe::App for BrummApp {
             }
             self.state.apply(event, ctx);
         }
+        #[cfg(desktop)]
+        self.window_link
+            .tick(ctx, &mut self.core, &mut self.state, &mut self.view);
         if let Some(link) = crate::invite_links::take_opened() {
             self.opened_invite = Some(link);
         }
@@ -184,7 +193,14 @@ impl eframe::App for BrummApp {
                 if std::mem::take(&mut self.view.sound_requested) {
                     self.sound.open();
                 }
-                self.sound.show(ui.ctx(), !ui::call::idle(&self.state));
+                let call_running = !ui::call::idle(&self.state);
+                #[cfg(desktop)]
+                self.window_link
+                    .call_meter(&mut self.core, &mut self.sound, call_running);
+                self.sound.show(ui.ctx(), call_running);
+                #[cfg(desktop)]
+                self.window_link
+                    .forward_sound(&self.core, self.sound.controls().settings());
             }
             Phase::Revoked => ui::revoked::show(ui, &mut self.state, &mut commands),
         }

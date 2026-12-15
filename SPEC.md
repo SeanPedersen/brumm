@@ -50,7 +50,8 @@ read receipts, typing indicators, Tor / relay-only mode, own mailbox server.
 ```
 
 The UI never awaits: it pushes `Command`s into an unbounded channel and drains `Event`s every frame;
-the core wakes the UI via a repaint callback.
+the core wakes the UI via a repaint callback. On the desktop the core runs in `brumm --background` and the channel
+crosses a local socket (§17); in the browser it runs in a Web Worker.
 
 ---
 
@@ -839,3 +840,52 @@ mutex and freed packets, the mic callback allocated a `Vec` per packet.
   microphone" (5 s through chain + Opus encode/decode, then played back), output volume, a headset hint, and a
   warning when the raw floor stays above −40 dBFS (system gain/boost too high). While the window is open and no
   call runs, a `MicMonitor` keeps the microphone open for the meter.
+
+## 17. Desktop background mode (#19, built)
+
+On Linux, macOS and Windows the desktop app is two processes of the same binary:
+
+- **`brumm --background [--profile p]`** (the daemon, `brumm-app/src/desktop/daemon/`): owns the core (profile
+  lock, call audio), a tray icon and system notifications. One per profile (`daemon.lock`, separate from the
+  profile lock). Logs to `brumm.<date>.log`.
+- **`brumm [--profile p]`** (the window): a thin client; the UI is unchanged and exchanges the same `Command` /
+  `Event`. Logs to `brumm-window.<date>.log`. Before its window opens it probes the daemon: no answer → it starts
+  one (detached, at most every 3 s while none answers) and shows "Starting"; another window open → the daemon
+  raises that one and this process exits.
+
+**Link** (`desktop/ipc/`): length-prefixed postcard frames (≤ 64 MiB) over `brumm.sock` in the profile dir (`0600`)
+or, on Windows, the named pipe `\\.\pipe\brumm-<blake3(profile dir)>` (first instance only, no remote clients).
+Before any frame, a mutual proof of `ipc-token` (32 random bytes in the profile dir, `0600`, renewed by every
+daemon start): daemon nonce → window `Hello { build, nonce, blake3_keyed(token, label ‖ nonces ‖ build) }` →
+daemon proof and verdict (`Attached` / `AlreadyOpen` / `Outdated`). The token is as private as the database, so
+the link adds no new reader; neither side trusts a peer that cannot prove it (socket squatting). `build` is the
+version label plus the executable's size and mtime: an `Outdated` daemon (after an update) quits and the window
+starts the new one.
+
+**Attaching.** The daemon sends `Command::Resync` (appended variant; the core re-emits `Ready`, the state events
+after it, a pending link ticket and the running call). Until that `Ready`, the window gets no events but errors,
+so it never applies an event before the snapshot. A window that loses an unasked daemon (crash) reconnects and
+resets its state on the new `Ready`.
+
+**Closing and quitting.** Closing the window ends only the window process (no drain there any more). "Keep
+running in background" (☰ menu, file `background` = `off`, on by default): on → the daemon stays (tray, mailbox,
+calls ring); off → the daemon quits when the window goes. Quitting (tray, ☰ "Quit brumm", off + window closed,
+outdated build) first gives up the socket and the daemon lock, so a new daemon can start at once, then closes the
+command channel and waits (capped) for the outbox drain, holding the profile lock until then.
+
+**Notifications** (`daemon/alerts.rs`, pure): incoming messages (title: contact or group; body: text preview ≤ 160
+chars, `Sender: …` in groups, 📎 file name, voice, contact card) and a ringing incoming call (withdrawn when it
+stops ringing). Not: own messages, system and call lines, history sync. None while the window has the keyboard
+focus; at most one per chat every 2 s (mailbox backlog). Linux: `org.freedesktop.Notifications` over D-Bus (zbus,
+shared with accesskit), one notification per chat replaced by the next, markup escaped, a click opens the chat
+(with the server's XDG activation token on Wayland). macOS / Windows: `notify-rust`, no click handling yet.
+
+**Tray:** Linux StatusNotifierItem (`ksni`; GNOME needs the AppIndicator extension, otherwise there is no icon and
+the ☰ menu quits), macOS / Windows `tray-icon` on a windowless winit loop that owns the main thread (macOS:
+accessory app, no Dock icon for the daemon). Click / "Open brumm" shows the window, "Quit brumm" quits.
+
+**Sound:** calls run in the daemon; the window sends its sound settings on every change so a running call hears
+them. While the Sound window is open during a call, the window watches the meter (`WatchMeter`) and the daemon sends
+the call microphone's reading every 50 ms when new frames were measured (`Meter`, nothing without a call). Voice
+messages record and play in the window. Open: autostart at login, click handling on macOS / Windows, relaying for
+offline contacts (#38).

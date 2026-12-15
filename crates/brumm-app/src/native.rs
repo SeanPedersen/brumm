@@ -1,34 +1,44 @@
 //! Desktop entry point.
 //!
-//! `brumm [--profile <name>]` — profiles keep separate identities/data dirs, which lets you
-//! run two instances on one machine to try chatting with yourself.
+//! `brumm [--profile <name>]` opens the window; `brumm --background [--profile <name>]` is the
+//! daemon behind it (#19, started by the window when none runs). Profiles keep separate
+//! identities/data dirs, which lets you run two instances on one machine to try chatting with
+//! yourself.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-use crate::{
-    app,
-    bridge::{self, CoreBridge},
-    logging, window_size,
-};
+use crate::{app, bridge::CoreBridge, desktop, logging, window_size};
 
 const DEFAULT_PROFILE: &str = "default";
 const PROFILE_FLAG: &str = "--profile";
 /// Matches `brumm.desktop` so Wayland/X11 shells pick up the icon for the taskbar.
 const APP_ID: &str = "brumm";
-const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 /// Apple's macOS icon grid: the artwork spans 824 of 1024 px (same as `scripts/mac-build.sh`).
 #[cfg(target_os = "macos")]
 const MAC_ICON_ARTWORK_PER_CANVAS: f32 = 824.0 / 1024.0;
 
 pub fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let profile =
-        profile_from_args(std::env::args().skip(1)).unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
+        profile_from_args(args.iter().cloned()).unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
     let data_dir = data_dir(&profile)?;
-    // Held to the end of `main`, so the drain below is logged to the file too.
-    let _log_guard = logging::init(&data_dir);
+    if args
+        .iter()
+        .any(|arg| arg == desktop::launch::BACKGROUND_FLAG)
+    {
+        let _log_guard = logging::init(&data_dir, logging::CORE_LOG);
+        return desktop::daemon::run(profile, data_dir);
+    }
+    // Held to the end of `main`, so the last lines of a closing window are logged to the file too.
+    let _log_guard = logging::init(&data_dir, logging::WINDOW_LOG);
     tracing::info!(profile, data_dir = %data_dir.display(), "starting brumm");
+    let Some(opened) = desktop::client::open(&data_dir, &profile)? else {
+        tracing::info!("brumm is already open, showing that window");
+        return Ok(());
+    };
 
     // Eight bytes, before the window exists. SQLite is not open yet.
     let (window_size, size) = window_size::WindowSize::load(&data_dir);
@@ -45,19 +55,17 @@ pub fn main() -> Result<()> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    let result = eframe::run_native(
+    eframe::run_native(
         "brumm",
         options,
         Box::new(move |cc| {
-            // Not read yet: the file is opened by the first call or the settings window.
+            // Not read yet: the file is opened by voice messages or the settings window.
             let sound = brumm_audio::Controls::new(data_dir.join(brumm_audio::settings::FILE_NAME));
-            let core = CoreBridge::start(data_dir, sound.clone(), cc.egui_ctx.clone());
+            let core = CoreBridge::start(opened, cc.egui_ctx.clone());
             Ok(Box::new(app::BrummApp::new(cc, core, window_size, sound)))
         }),
-    );
-    // The window is gone; the unsent messages still have to reach the relays.
-    bridge::wait_for_drain();
-    result.map_err(|err| anyhow::anyhow!("ui failed: {err}"))
+    )
+    .map_err(|err| anyhow::anyhow!("ui failed: {err}"))
 }
 
 fn profile_from_args(mut args: impl Iterator<Item = String>) -> Option<String> {

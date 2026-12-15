@@ -30,7 +30,7 @@ pub extern "C" fn brumm_egui_start() {
 fn run() -> Result<()> {
     let data_dir = data_dir()?;
     std::fs::create_dir_all(&data_dir).context("create data dir")?;
-    let _log_guard = logging::init(&data_dir);
+    let _log_guard = logging::init(&data_dir, logging::CORE_LOG);
     tracing::info!(data_dir = %data_dir.display(), "starting brumm (egui, iOS)");
 
     let (window_size, _) = window_size::WindowSize::load(&data_dir);

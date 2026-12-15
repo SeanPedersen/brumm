@@ -63,3 +63,31 @@ async fn last_opened_chat_is_restored_on_startup() {
         Some(ConversationId::Direct(me))
     );
 }
+
+/// A window attaching to a running core (`brumm --background`) gets the startup snapshot again.
+#[tokio::test(flavor = "multi_thread")]
+async fn resync_repeats_the_startup_snapshot() {
+    let mut alice = TestNode::spawn("resync-alice");
+    let mut bob = TestNode::spawn("resync-bob");
+    alice.create_identity("Alice").await;
+    let bob_key = bob.create_identity("Bob").await;
+    alice.befriend(&mut bob).await;
+    alice.send_text(bob_key, "before the window").await;
+
+    alice.send(Command::Resync);
+    let (contacts, previews) = alice
+        .expect(|event| match event {
+            brumm_core::api::Event::Ready {
+                contacts, previews, ..
+            } => Some((contacts.clone(), previews.clone())),
+            _ => None,
+        })
+        .await;
+    assert!(contacts.iter().any(|contact| contact.user_key == bob_key));
+    let preview = previews
+        .iter()
+        .find(|preview| preview.conversation == ConversationId::Direct(bob_key))
+        .and_then(|preview| preview.last.as_ref())
+        .expect("the chat's preview");
+    assert_eq!(preview.text, "before the window");
+}

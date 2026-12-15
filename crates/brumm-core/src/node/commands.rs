@@ -241,6 +241,10 @@ impl Node {
             Command::RefreshGroupKeys { group } => self.refresh_group_keys(&group),
             Command::Resume => self.resume(),
             Command::Background => self.post_undelivered_now(),
+            Command::Resync => {
+                self.emit_snapshot();
+                Ok(())
+            }
             #[cfg(not(target_family = "wasm"))]
             Command::RegisterPush { token } => self.register_push(token),
             #[cfg(target_family = "wasm")]

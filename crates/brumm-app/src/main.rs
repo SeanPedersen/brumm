@@ -17,8 +17,8 @@ mod web_clipboard;
 mod web_files;
 mod web_ime;
 
-#[cfg(not(target_family = "wasm"))]
-mod closing;
+#[cfg(desktop)]
+mod desktop;
 #[cfg(not(target_family = "wasm"))]
 mod logging;
 #[cfg(not(target_family = "wasm"))]

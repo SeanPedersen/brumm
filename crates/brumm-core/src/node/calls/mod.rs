@@ -402,6 +402,14 @@ impl Node {
         Ok(())
     }
 
+    /// Emits the running call again, for a UI that attached after it started.
+    pub(in crate::node) fn reemit_call(&mut self) {
+        if let Some(active) = &mut self.call {
+            active.shown = None;
+        }
+        self.emit_call();
+    }
+
     /// Emits the call's state if the UI has not seen it; an ended call is dropped afterwards
     /// (its media with it).
     fn emit_call(&mut self) {

@@ -9,6 +9,9 @@ CLI/daemon protocol: **crates/brumm-cli/protocol.md**. Deploy: `deploy/`.
 - `brumm-host`: native glue for the app and headless hosts (profile lock, client, policy).
 - `brumm-cli` + `python/`: headless bots/agents over a JSON-RPC daemon. Bots are ordinary user identities, one profile each.
 - `brumm-audio`: native call/voice audio. `brumm-worker`: runs core in a Web Worker (browser). `brumm-app`: eframe UI (desktop + browser).
+- Desktop (`cfg(desktop)`: Linux/macOS/Windows) is two processes of one binary (SPEC §17): `brumm --background`
+  (`brumm-app/src/desktop/daemon/`: core, tray, notifications) and the window, a thin client over a local socket
+  (`desktop/ipc/`, `bridge/remote.rs`). iOS runs the core in-process (`bridge/native.rs`).
 - Pure protocol logic (groups, calls, reconcile, retention, voice format, backoff) is separate from node glue and unit tested without I/O.
 - Every chat is keyed by `ConversationId { Direct(UserKey), Group(GroupId) }`. Notes = the conversation keyed by our own `UserKey`.
 
@@ -20,7 +23,9 @@ CLI/daemon protocol: **crates/brumm-cli/protocol.md**. Deploy: `deploy/`.
 - Disappearing messages in 1:1: the shorter of both sides' wishes applies. Groups: admins set it.
 - Markdown is always on in text messages; images are never fetched; raw HTML shows as typed.
 - Touch is decided by the input, not the platform (`touch::is_touch_device`). Layout below the narrow breakpoint shows one pane.
-- Open work: browser calls, echo cancellation, SQLCipher.
+- Desktop runs in the background by default (tray + system notifications with sender and text preview);
+  ☰ "Keep running in background" off makes closing the window quit brumm.
+- Open work: browser calls, echo cancellation, SQLCipher, autostart at login, notification clicks on macOS/Windows.
 
 ## Invariants: protocol & crypto
 - Core ↔ UI only via `Command` / `Event`. The UI never blocks or awaits and never calls core directly.
@@ -50,9 +55,12 @@ CLI/daemon protocol: **crates/brumm-cli/protocol.md**. Deploy: `deploy/`.
 - Gesture handlers read `pointer.interact_pos()`, not `latest_pos()`.
 - On the web, the send button needs a DOM overlay and the composer needs touch-event-time focus (iOS keyboard/clipboard rules). Don't remove them.
 - Dialogs use `theme::dialog` and must fit a phone-sized screen (tests render at 360 × 740).
-- Closing the window must not wait for the shutdown drain: answer the close request, stop the core, close when it reports stopped.
-  Linux closes at once (Wayland cannot hide a window) and `main` waits for the drain after the window is gone.
-  Never keep a strong `Command` sender outside `CoreBridge`: the core stops only when the channel closes.
+- Desktop: closing the window ends only the window process; the daemon owns the drain (quit gives up socket and
+  daemon lock first, keeps the profile lock until drained). iOS: never keep a strong `Command` sender outside
+  `CoreBridge`: the core stops only when the channel closes.
+- Window ↔ daemon: nothing crosses the socket before the mutual `ipc-token` proof; a window only gets events from
+  its `Ready` on (`Command::Resync`); a daemon of another build answers `Outdated` and quits.
+- The daemon owns the tray and needs the main thread on macOS/Windows (winit loop); its tokio runtime runs on a thread.
 - Vendored patches (`vendor/egui-winit`, `vendor/eframe`, marked "brumm patch") are load-bearing: Wayland link opening, Ctrl+V file paste, iOS autocorrect context, iOS soft-keyboard Return → `Key::Enter`, `eframe::take_resumed` / `on_suspended` (iOS back from / going to the background → `Command::Resume` / `Background`), exit right after the root window closes.
 - Emoji: the system color emoji font goes after text fonts and before discovered fallbacks. iOS
   draws them with CoreText instead (egui cannot decode Apple's `emjc` bitmaps).
@@ -85,7 +93,7 @@ cargo clippy --all-targets
 cargo clippy -p brumm-app -p brumm-worker --target wasm32-unknown-unknown
 (cd python && uv run --group dev pytest)     # needs `cargo build -p brumm-cli` first
 (cd crates/brumm-app && trunk serve)         # browser build: http://localhost:8080/?profile=alice
-cargo run -- --profile alice                 # separate data dir per profile
+cargo run -- --profile alice                 # separate data dir per profile (starts `--background` for it)
 cargo run -- --profile bob                   # 2nd instance to chat locally
 scripts/install-desktop.sh [binary]          # user-level desktop entry + hicolor icon + copy to ~/.local/bin/brumm
 scripts/mac-build.sh [release|dist]          # macOS: build + Brumm.app bundle (Info.plist, .icns, ad-hoc sign) → /Applications
@@ -100,9 +108,11 @@ is public: never commit host names, paths or keys. Caching: trunk-hashed assets 
 since Cloudflare rewrites `no-cache` on `.js`), so a new UI never meets an old worker.
 `index.html` passes Rust's default wasm features to `wasm-opt` (`data-wasm-opt-params`);
 without them it rejects the bulk-memory ops that current rustc emits.
-Data dir: `~/.local/share/brumm/profiles/<profile>/` (Linux): `brumm.db`, `window-size`, `brumm.<date>.log`
-(desktop log, `logging.rs`: daily rotation, last 7 kept, same `RUST_LOG` filter as stdout; not removed by Log out).
+Data dir: `~/.local/share/brumm/profiles/<profile>/` (Linux): `brumm.db`, `window-size`, `brumm.<date>.log` (daemon /
+core) and `brumm-window.<date>.log` (`logging.rs`: daily rotation, last 7 kept, same `RUST_LOG` filter as stdout; not
+removed by Log out), `brumm.sock` + `ipc-token` (window link, `0600`), `daemon.lock`, `background` (`off` or absent).
 
 ## Stack
 Rust 2024 · iroh 1.7 (post-quantum X25519MLKEM768 handshake by default) · iroh-gossip · hpke · chacha20poly1305 · eframe/egui 0.37 · pulldown-cmark 0.13 · tokio · rusqlite (bundled) · postcard · ed25519-dalek 3 ·
-bip39 · blake3 · qrcode · jiff. vodozemac 0.11 · nostr-sdk / nostr 0.45 (NIP-44; `local-relay` for tests). Planned: keyring + SQLCipher (M5).
+bip39 · blake3 · qrcode · jiff. vodozemac 0.11 · nostr-sdk / nostr 0.45 (NIP-44; `local-relay` for tests) · ksni + zbus 5 (Linux tray,
+notifications) · tray-icon + notify-rust (macOS/Windows). Planned: keyring + SQLCipher (M5).

@@ -500,6 +500,17 @@ impl Node {
         let started = Instant::now();
         let loaded = self.load_me().await;
         self.report(loaded);
+        self.emit_snapshot();
+        tracing::info!(elapsed_ms = started.elapsed().as_millis(), "storage ready");
+        let flushed = self.flush_outbox();
+        self.report(flushed);
+        let groups = self.start_groups();
+        self.report(groups);
+    }
+
+    /// What a UI needs to show the app: [`Event::Ready`] and the state events right after it.
+    /// Sent at start and again for [`Command::Resync`].
+    fn emit_snapshot(&mut self) {
         let contacts = self.store.contacts().unwrap_or_default();
         let previews = self.store.conversation_previews().unwrap_or_default();
         let profile = self.me.as_ref().map(|me| profile_view(&me.profile));
@@ -535,11 +546,12 @@ impl Node {
         if self.me.as_ref().is_some_and(|me| me.revoked) {
             self.events.emit(Event::DeviceRevoked);
         }
-        tracing::info!(elapsed_ms = started.elapsed().as_millis(), "storage ready");
-        let flushed = self.flush_outbox();
-        self.report(flushed);
-        let groups = self.start_groups();
-        self.report(groups);
+        if let Some(target) = &self.link_target {
+            self.events.emit(Event::LinkTicket {
+                link: target.ticket.to_link(),
+            });
+        }
+        self.reemit_call();
     }
 
     async fn load_me(&mut self) -> Result<()> {

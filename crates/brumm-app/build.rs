@@ -1,12 +1,21 @@
 //! Build id for the app menu and the web client's reload check (`src/page.rs`):
 //! `<commit count>-<short hash>`, so a larger count is a newer build. `deploy/deploy.sh` passes
 //! the same id in `BRUMM_BUILD_ID` and writes it to `version.txt`.
+//!
+//! Also sets `cfg(desktop)`: Linux, macOS and Windows, where the window is a client of
+//! `brumm --background` (not the browser, not iOS).
 
 use std::{path::Path, process::Command};
 
 const UNKNOWN_BUILD: &str = "dev";
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(desktop)");
+    let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if !family.split(',').any(|family| family == "wasm") && os != "ios" {
+        println!("cargo::rustc-cfg=desktop");
+    }
     println!("cargo:rerun-if-env-changed=BRUMM_BUILD_ID");
     let git_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.git");
     for tracked in ["HEAD", "refs/heads", "packed-refs"] {

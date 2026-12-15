@@ -63,4 +63,10 @@ pub struct ViewState {
     pub remove_avatar_requested: bool,
     /// The ☰ menu asked for the sound settings (they live in the app, not the view state).
     pub sound_requested: bool,
+    /// Desktop: "Keep running in the background" as `brumm --background` reports it.
+    pub background: Option<bool>,
+    /// The ☰ menu switched it; the app passes it on.
+    pub background_requested: Option<bool>,
+    /// The ☰ menu's "Quit brumm".
+    pub quit_requested: bool,
 }

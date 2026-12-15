@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 /// idle thread/stack overhead low.
 const CORE_WORKER_THREADS: usize = 2;
 /// Longest the exiting process waits for the core's shutdown drain (it is capped there too).
-pub const EXIT_WAIT: Duration = Duration::from_secs(SHUTDOWN_DRAIN_MAX.as_secs() + 3);
+const EXIT_WAIT: Duration = Duration::from_secs(SHUTDOWN_DRAIN_MAX.as_secs() + 3);
 
 /// Handed over by `CoreBridge::drop` when the window closed before the drain was over, so the
 /// wait happens in `wait_for_drain` after the window is gone.
@@ -130,22 +130,9 @@ impl CoreBridge {
         self.profile_in_use.load(Ordering::Relaxed)
     }
 
-    /// Asks the core to stop. It first puts unsent messages on the Nostr relays, then
-    /// [`Self::stopped`] turns true (also when the core never started).
-    pub fn shut_down(&mut self) {
+    /// Asks the core to stop. It first puts unsent messages on the Nostr relays.
+    fn shut_down(&mut self) {
         self.commands.take();
-    }
-
-    /// The core is gone or done draining after [`Self::shut_down`]. Never blocks.
-    pub fn stopped(&mut self) -> bool {
-        let Some(drained) = &self.drained else {
-            return true;
-        };
-        if matches!(drained.try_recv(), Err(std_mpsc::TryRecvError::Empty)) {
-            return false;
-        }
-        self.drained = None;
-        true
     }
 }
 

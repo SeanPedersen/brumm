@@ -36,7 +36,7 @@ web-time = "1.1.0"
 brumm-host.workspace = true
 # Voice calls: cpal + Opus, loaded only when a call rings or starts.
 brumm-audio.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
 directories.workspace = true
 tracing-subscriber = { workspace = true, features = ["default"] }
 # Daily rotating log file in the profile dir (`logging.rs`).
@@ -57,6 +57,20 @@ eframe = { workspace = true, default-features = false, features = [
 ] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+
+# Background mode (#19): the window is a client of `brumm --background` (core, tray, notifications)
+# over a local socket.
+blake3.workspace = true
+postcard.workspace = true
+serde.workspace = true
+rand.workspace = true
+n0-future.workspace = true
+
+# macOS / Windows tray: needs the platform event loop (winit, already linked by eframe).
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+notify-rust = { version = "4.19", default-features = false }
+winit = { version = "0.30.13", default-features = false }
 
 # iOS spike: Metal through wgpu (OpenGL ES is deprecated there). No file dialog, no clipboard files.
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -147,3 +161,7 @@ sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen"] }
 # winit. The UI theme is dark, and egui forwards that to the frame.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30.13", default-features = false, features = ["wayland-csd-adwaita"] }
+# Background mode (#19): StatusNotifierItem tray and freedesktop notifications over D-Bus
+# (zbus 5, shared with accesskit; no GTK).
+ksni = { version = "0.3.9", default-features = false, features = ["tokio"] }
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }

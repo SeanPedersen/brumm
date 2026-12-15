@@ -77,6 +77,8 @@ mod native {
         monitor: Option<MicMonitor>,
         test: Option<MicTest>,
         meter: MeterDisplay,
+        /// Desktop: the call runs in `brumm --background`; its microphone's meter comes from there.
+        call_meter: Option<MeterReading>,
         /// Changed since the last save.
         dirty: bool,
     }
@@ -100,12 +102,29 @@ mod native {
                 monitor: None,
                 test: None,
                 meter: MeterDisplay::default(),
+                call_meter: None,
                 dirty: false,
             }
         }
 
         pub fn controls(&self) -> &Controls {
             &self.controls
+        }
+
+        pub fn is_open(&self) -> bool {
+            self.open
+        }
+
+        /// The meter to show instead of this process's own (`None`: its own).
+        #[cfg(desktop)]
+        pub fn set_call_meter(&mut self, reading: Option<MeterReading>) {
+            if reading.is_some() != self.call_meter.is_some()
+                && let Some(reading) = reading.or_else(|| Some(self.controls.meter()))
+            {
+                // Another source counts frames differently: no false clip or stale state.
+                self.meter.rebase(reading);
+            }
+            self.call_meter = reading;
         }
 
         pub fn open(&mut self) {
@@ -214,7 +233,7 @@ mod native {
                         .step_by(0.5),
                 );
             });
-            let reading = self.controls.meter();
+            let reading = self.call_meter.unwrap_or_else(|| self.controls.meter());
             let gate = self.draft.gate.then_some(self.draft.gate_threshold_db);
             self.meter.show(ui, reading, gate);
             if let Some(error) = self.monitor.as_mut().and_then(MicMonitor::error) {
@@ -397,6 +416,15 @@ mod native {
     }
 
     impl MeterDisplay {
+        /// Takes `reading`'s counters as seen, so switching sources shows no clip.
+        #[cfg(desktop)]
+        fn rebase(&mut self, reading: MeterReading) {
+            self.last_frames = reading.frames;
+            self.last_clipped_frames = reading.clipped_frames;
+            self.last_frame_at = None;
+            self.clipped_at = None;
+        }
+
         fn is_live(&self, reading: MeterReading) -> bool {
             reading.frames == self.last_frames
                 && self
