@@ -1,4 +1,4 @@
-//! The tray icon: click or "Open brumm" shows the window, "Quit brumm" ends the daemon.
+//! The tray icon: click or "Open" shows the window, "Quit" ends the daemon.
 //! Linux uses StatusNotifierItem over D-Bus (KDE, most panels; GNOME needs the AppIndicator
 //! extension), macOS and Windows `tray-icon` on a windowless winit event loop, which must own
 //! the main thread. So [`run`] gives the main thread to the tray and the daemon a thread.
@@ -18,8 +18,8 @@ pub use event_loop::run;
 pub use status_notifier::run;
 
 const TOOLTIP: &str = "brumm";
-const OPEN_LABEL: &str = "Open brumm";
-const QUIT_LABEL: &str = "Quit brumm";
+const OPEN_LABEL: &str = "Open";
+const QUIT_LABEL: &str = "Quit";
 /// Panels draw tray icons at 16–32 px (more on HiDPI); one mid-size bitmap scales well.
 const ICON_EDGE: u32 = 64;
 

@@ -882,7 +882,7 @@ shared with accesskit), one notification per chat replaced by the next, markup e
 
 **Tray:** Linux StatusNotifierItem (`ksni`; GNOME needs the AppIndicator extension, otherwise there is no icon and
 the ☰ menu quits), macOS / Windows `tray-icon` on a windowless winit loop that owns the main thread (macOS:
-accessory app, no Dock icon for the daemon). Click / "Open brumm" shows the window, "Quit brumm" quits.
+accessory app, no Dock icon for the daemon). Click / "Open" shows the window, "Quit" quits.
 
 **Sound:** calls run in the daemon; the window sends its sound settings on every change so a running call hears
 them. While the Sound window is open during a call, the window watches the meter (`WatchMeter`) and the daemon sends
