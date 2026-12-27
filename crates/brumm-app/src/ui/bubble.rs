@@ -20,7 +20,9 @@ use crate::{
     ui::{
         emoji, files, icons,
         links::TextLink,
-        markdown, theme, time_fmt,
+        markdown,
+        text_selection::{Segment, TextRange},
+        theme, time_fmt,
         voice::{self, VoiceAction, VoiceView},
     },
 };
@@ -98,6 +100,8 @@ pub enum Action {
     React(String),
     ToggleSelect,
     Copy,
+    /// Copy only the part of the text that is selected.
+    CopySelected,
     SaveAs,
     /// Answer this message: the composer shows what is quoted.
     Reply,
@@ -134,6 +138,8 @@ pub struct Output {
     /// Full-width row and the part of it that starts a selection gesture.
     pub row: Rect,
     pub hit_area: Rect,
+    /// The text a mouse drag can select. Empty for files and cards.
+    pub text: Vec<Segment>,
     /// Screen rects of link glyphs, one run per visual line. Tests click these.
     #[cfg(test)]
     pub link_rects: Vec<Rect>,
@@ -145,6 +151,8 @@ pub struct Inputs<'a> {
     pub attachment: Option<&'a LoadedAttachment>,
     pub selection_mode: bool,
     pub selected: bool,
+    /// The part of this message's text that is selected.
+    pub text_range: Option<TextRange>,
     /// Byte offset of each visual line when the body is windowed. Empty for an ordinary message.
     pub line_starts: &'a [u32],
     /// Set for a voice message that can be played here; otherwise it shows as a file card.
@@ -253,6 +261,26 @@ fn estimated_text_block(text: &str, max_inner_width: f32) -> f32 {
     wrapped.max(explicit) * ESTIMATE_LINE_HEIGHT
 }
 
+fn markdown_doc(ui: &egui::Ui, message: &MessageView) -> Option<Arc<markdown::Doc>> {
+    (message.attachment.is_none() && message.text.len() <= MARKDOWN_MAX_BYTES)
+        .then(|| markdown::doc(ui.ctx(), &message.text))
+        .flatten()
+}
+
+/// The text inside `range`, as it reads in the bubble. Works for a message that is off screen.
+pub(crate) fn text_in_range(ui: &egui::Ui, message: &MessageView, range: &TextRange) -> String {
+    if let Some(doc) = markdown_doc(ui, message) {
+        // Positions do not depend on the wrap width.
+        return markdown::layout(ui, &doc, BODY_FONT_SIZE, theme::BUBBLE_MAX_WIDTH)
+            .selected_text(range);
+    }
+    range
+        .within(0, 0, message.text.len())
+        .and_then(|bytes| message.text.get(bytes))
+        .unwrap_or_default()
+        .to_owned()
+}
+
 pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output {
     let outgoing = message.direction == Direction::Outgoing;
     let max_width = theme::BUBBLE_MAX_WIDTH
@@ -267,9 +295,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
     };
     let meta = layout_meta(ui, message, meta_color);
 
-    let doc = (message.attachment.is_none() && message.text.len() <= MARKDOWN_MAX_BYTES)
-        .then(|| markdown::doc(ui.ctx(), &message.text))
-        .flatten();
+    let doc = markdown_doc(ui, message);
     // A long plain note keeps an estimated height and shapes only the lines inside the clip.
     // Falling back here covers a row whose line index was not cached yet.
     let generated;
@@ -380,7 +406,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
         paint_tail(ui, rect, theme::OUTGOING_BUBBLE);
     }
     let painted = match content {
-        Some(content) => paint_content(ui, rect, content, content_padding),
+        Some(content) => paint_content(ui, rect, content, content_padding, inputs.text_range),
         None => paint_windowed_text(
             ui,
             &message.text,
@@ -388,6 +414,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
             rect,
             content_padding,
             max_inner_width,
+            inputs.text_range,
         ),
     };
     paint_meta(ui, rect, meta, is_image);
@@ -457,15 +484,26 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
     let hovers_control = painted.card.is_some() || voice_action.is_some();
     if link_clickable || (response.hovered() && hovers_control && !inputs.selection_mode) {
         ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+    } else if !inputs.selection_mode
+        && !touch::is_touch_device(ui.ctx())
+        && response.hover_pos().is_some_and(|pos| {
+            painted
+                .text
+                .iter()
+                .any(|segment| segment.rect().contains(pos))
+        })
+    {
+        ui.set_cursor_icon(egui::CursorIcon::Text);
     }
     if link_clickable && let Some(url) = &painted.link {
         response.clone().on_hover_text(url);
     }
-    response.context_menu(|ui| context_menu(ui, message, inputs.selected, &mut actions));
+    response.context_menu(|ui| context_menu(ui, message, inputs, &mut actions));
     Output {
         actions,
         row,
         hit_area,
+        text: painted.text,
         #[cfg(test)]
         link_rects: painted.link_rects,
     }
@@ -474,7 +512,7 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
 fn context_menu(
     ui: &mut egui::Ui,
     message: &MessageView,
-    selected: bool,
+    inputs: &Inputs,
     actions: &mut Vec<Action>,
 ) {
     if touch::is_touch_device(ui.ctx()) {
@@ -486,6 +524,10 @@ fn context_menu(
         actions.push(Action::Reply);
         ui.close();
     }
+    if inputs.text_range.is_some() && ui.button("Copy selected text").clicked() {
+        actions.push(Action::CopySelected);
+        ui.close();
+    }
     if !message.text.is_empty() && ui.button("Copy text").clicked() {
         actions.push(Action::Copy);
         ui.close();
@@ -495,7 +537,11 @@ fn context_menu(
         ui.close();
     }
     if ui
-        .button(if selected { "Unselect" } else { "Select" })
+        .button(if inputs.selected {
+            "Unselect"
+        } else {
+            "Select"
+        })
         .clicked()
     {
         actions.push(Action::ToggleSelect);
@@ -713,6 +759,7 @@ struct PaintHit {
     card: Option<Rect>,
     voice: Option<voice::bubble::Hit>,
     link: Option<String>,
+    text: Vec<Segment>,
     #[cfg(test)]
     link_rects: Vec<Rect>,
 }
@@ -723,6 +770,7 @@ impl PaintHit {
             card: None,
             voice: None,
             link: None,
+            text: Vec::new(),
             #[cfg(test)]
             link_rects: Vec::new(),
         }
@@ -763,22 +811,36 @@ fn layout_body(ui: &egui::Ui, text: &str, links: &[TextLink], wrap: f32) -> Arc<
     ui.painter().layout_job(job)
 }
 
-fn link_hit(ui: &egui::Ui, galley: &Galley, origin: Pos2, links: &[TextLink]) -> PaintHit {
+/// The link under the pointer and the selectable text of a single galley, whose text starts at
+/// byte `base` of the message.
+fn text_hit(
+    ui: &egui::Ui,
+    galley: Arc<Galley>,
+    origin: Pos2,
+    links: &[TextLink],
+    base: usize,
+) -> PaintHit {
     let link = ui
         .input(|input| input.pointer.interact_pos())
-        .and_then(|pointer| link_under(galley, origin, pointer, links))
+        .and_then(|pointer| link_under(&galley, origin, pointer, links))
         .map(|link| link.url.clone());
     PaintHit {
         card: None,
         voice: None,
         link,
         #[cfg(test)]
-        link_rects: link_screen_rects(galley, origin, links),
+        link_rects: link_screen_rects(&galley, origin, links),
+        text: vec![Segment {
+            origin,
+            galley,
+            block: 0,
+            base,
+        }],
     }
 }
 
-/// [`link_hit`] over every text of a markdown body.
-fn markdown_link_hit(ui: &egui::Ui, rendered: &markdown::Rendered, origin: Pos2) -> PaintHit {
+/// [`text_hit`] over every text of a markdown body.
+fn markdown_hit(ui: &egui::Ui, rendered: &markdown::Rendered, origin: Pos2) -> PaintHit {
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let link = pointer.and_then(|pointer| {
         rendered.texts.iter().find_map(|text| {
@@ -790,6 +852,18 @@ fn markdown_link_hit(ui: &egui::Ui, rendered: &markdown::Rendered, origin: Pos2)
         card: None,
         voice: None,
         link,
+        text: rendered
+            .texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| text.separator.is_some())
+            .map(|(block, text)| Segment {
+                origin: origin + text.offset,
+                galley: text.galley.clone(),
+                block,
+                base: 0,
+            })
+            .collect(),
         #[cfg(test)]
         link_rects: rendered
             .texts
@@ -883,6 +957,7 @@ fn paint_windowed_text(
     bubble: Rect,
     padding: Vec2,
     max_inner: f32,
+    text_range: Option<TextRange>,
 ) -> PaintHit {
     let line_count = line_starts.len();
     if line_count == 0 {
@@ -918,13 +993,16 @@ fn paint_windowed_text(
     let slice = &text[start..end];
     note_shaped(slice.len());
     let links = crate::ui::links::links_in_slice(text, start, end);
-    let galley = layout_body(ui, slice, &links, max_inner);
+    let mut galley = layout_body(ui, slice, &links, max_inner);
+    if let Some(range) = text_range {
+        range.highlight(ui.visuals(), &mut galley, 0, start);
+    }
     let origin = text_rect.min + egui::vec2(0.0, first as f32 * ESTIMATE_LINE_HEIGHT);
     let clip = text_rect.intersect(ui.clip_rect());
     ui.painter()
         .with_clip_rect(clip)
         .galley(origin, galley.clone(), theme::TEXT);
-    link_hit(ui, &galley, origin, &links)
+    text_hit(ui, galley, origin, &links, start)
 }
 
 #[cfg(test)]
@@ -953,18 +1031,31 @@ pub(crate) fn shaped_bytes() -> usize {
     SHAPED_BYTES.get()
 }
 
-/// Paints the content and reports a file card or the link under the pointer.
-fn paint_content(ui: &egui::Ui, bubble: Rect, content: Content, padding: Vec2) -> PaintHit {
+/// Paints the content and reports a file card or the link under the pointer, and the text a drag
+/// can select.
+fn paint_content(
+    ui: &egui::Ui,
+    bubble: Rect,
+    content: Content,
+    padding: Vec2,
+    text_range: Option<TextRange>,
+) -> PaintHit {
     match content {
-        Content::Text { galley, links } => {
+        Content::Text { mut galley, links } => {
             let origin = bubble.min + padding;
+            if let Some(range) = text_range {
+                range.highlight(ui.visuals(), &mut galley, 0, 0);
+            }
             ui.painter().galley(origin, galley.clone(), theme::TEXT);
-            link_hit(ui, &galley, origin, &links)
+            text_hit(ui, galley, origin, &links, 0)
         }
-        Content::Markdown(rendered) => {
+        Content::Markdown(mut rendered) => {
             let origin = bubble.min + padding;
+            if let Some(range) = text_range {
+                rendered.highlight(ui.visuals(), &range);
+            }
             rendered.paint(ui.painter(), origin);
-            markdown_link_hit(ui, &rendered, origin)
+            markdown_hit(ui, &rendered, origin)
         }
         Content::Image { size, loaded, uri } => {
             let rect = Rect::from_min_size(bubble.min + padding, size);
@@ -1552,6 +1643,7 @@ mod tests {
                     attachment: None,
                     selection_mode: false,
                     selected: false,
+                    text_range: None,
                     line_starts: &[],
                     voice: None,
                     card: None,

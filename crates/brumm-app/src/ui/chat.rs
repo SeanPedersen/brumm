@@ -4,7 +4,8 @@
 //! The header's search icon searches this room from the sidebar. A down button at the bottom right
 //! appears while the list is scrolled up and jumps back to the newest message.
 //! Message selection works Telegram-style: right-click → Select (or Ctrl+click), then click more
-//! messages; Copy / Delete act on the selection, Esc leaves.
+//! messages; Copy / Delete act on the selection, Esc leaves. A mouse drag inside one bubble selects
+//! its text (Ctrl+C copies it); dragging on into another message selects whole messages instead.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +28,9 @@ use crate::{
         files::{self, FileDialogs},
         group_rows, icons, retention,
         share_contact::{self, ShareContactView},
-        sync_hint, theme, time_fmt,
+        sync_hint,
+        text_selection::{self, Segment, TextRange},
+        theme, time_fmt,
         voice::VoiceUi,
     },
 };
@@ -105,6 +108,8 @@ const SEARCH_ICON_BUTTON: f32 = 36.0;
 #[derive(Default)]
 pub struct ChatView {
     selection: Vec<MessageId>,
+    /// Text selected inside one bubble. Never set together with `selection`.
+    text_selection: Option<TextSelection>,
     /// The message whose text is in the composer for editing.
     pub editing: Option<editing::Editing>,
     /// The message the next text answers (banner above the composer).
@@ -186,6 +191,15 @@ struct CachedRow {
     measured: bool,
 }
 
+/// Selected text inside one message.
+#[derive(Clone, Copy, PartialEq)]
+struct TextSelection {
+    message: MessageId,
+    /// Hash of the text the range refers to: an edit ends the selection.
+    text_hash: u64,
+    range: TextRange,
+}
+
 /// A primary-button press on a message; becomes a drag-selection once it reaches another row.
 struct Press {
     /// Index into the full message list.
@@ -196,6 +210,8 @@ struct Press {
     dragging: bool,
     /// Started by a finger: moving it scrolls, it never drag-selects.
     touch: bool,
+    /// The empty text selection at the press. A drag inside the bubble extends it.
+    text: Option<TextSelection>,
 }
 
 /// Where one visible message row sits this frame.
@@ -204,6 +220,7 @@ struct RowSlot {
     index: usize,
     row: Rect,
     hit_area: Rect,
+    text: Vec<Segment>,
 }
 
 struct DeleteDialog {
@@ -223,6 +240,7 @@ impl ChatView {
     }
 
     fn toggle(&mut self, id: MessageId) {
+        self.text_selection = None;
         match self.selection.iter().position(|selected| *selected == id) {
             Some(position) => {
                 self.selection.remove(position);
@@ -265,6 +283,7 @@ pub fn show(
     // Selection never outlives its conversation or deleted messages.
     chat.selection
         .retain(|id| messages.iter().any(|message| message.id == *id));
+    text_selection_keys(ui, chat, messages);
     chat.requested_attachments
         .retain(|(key, _)| *key == conversation);
     chat.search.note_open_chat(Some(conversation));
@@ -958,6 +977,41 @@ fn selection_bar(ui: &mut egui::Ui, chat: &mut ChatView, messages: &[MessageView
     }
 }
 
+/// Keeps the selected text only while its message is unchanged. Ctrl+C copies it and Esc drops it;
+/// both keys are consumed, so the focused composer does not act on them too.
+fn text_selection_keys(ui: &mut egui::Ui, chat: &mut ChatView, messages: &[MessageView]) {
+    let Some(selection) = chat.text_selection else {
+        return;
+    };
+    let message = messages.iter().find(|message| {
+        message.id == selection.message && egui::util::hash(&message.text) == selection.text_hash
+    });
+    let Some(message) = message else {
+        chat.text_selection = None;
+        return;
+    };
+    if chat.has_dialog() || selection.range.is_empty() {
+        return;
+    }
+    let copy = ui.input_mut(|input| {
+        let before = input.events.len();
+        input
+            .events
+            .retain(|event| !matches!(event, egui::Event::Copy));
+        input.events.len() != before
+    });
+    if copy {
+        ui.ctx()
+            .copy_text(bubble::text_in_range(ui, message, &selection.range));
+    }
+    let menu_open = egui::Popup::is_any_open(ui.ctx());
+    if !menu_open
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        chat.text_selection = None;
+    }
+}
+
 /// Texts of the selected messages in conversation order.
 fn selected_text(messages: &[MessageView], selection: &[MessageId]) -> String {
     messages
@@ -1468,6 +1522,7 @@ fn paint_rows(
                 index,
                 row,
                 hit_area: row,
+                text: Vec::new(),
             });
             continue;
         }
@@ -1509,6 +1564,10 @@ fn paint_rows(
                 attachment,
                 selection_mode: chat.is_selecting(),
                 selected: chat.selection.contains(&message.id),
+                text_range: chat
+                    .text_selection
+                    .filter(|text| text.message == message.id && !text.range.is_empty())
+                    .map(|text| text.range),
                 line_starts: &chat.rows[index].line_starts,
                 voice: voice_view,
                 card,
@@ -1534,6 +1593,7 @@ fn paint_rows(
             index,
             row: output.row,
             hit_area: output.hit_area,
+            text: output.text,
         });
         #[cfg(test)]
         chat.link_rects.extend(output.link_rects);
@@ -1595,7 +1655,8 @@ const DRAG_START_DISTANCE: f32 = 4.0;
 const TOUCH_MOVE_SLOP: f32 = 10.0;
 const AUTOSCROLL_SPEED: f32 = 14.0;
 
-/// Telegram-style gestures: drag over messages to select them, Shift+click selects a range,
+/// Telegram-style gestures: drag inside a bubble to select its text or over several messages to
+/// select them, Shift+click selects a range,
 /// Ctrl+click toggles one, and a plain click toggles while a selection exists.
 fn handle_pointer(
     ui: &mut egui::Ui,
@@ -1617,7 +1678,11 @@ fn handle_pointer(
     let selecting = chat.is_selecting();
     let in_viewport = ui.clip_rect().contains(position);
 
+    if pressed && !pressed_in_menu(ui, position) {
+        chat.text_selection = None;
+    }
     if pressed && in_viewport {
+        let covered = is_covered(ui, position);
         let touch = touch::is_touch_device(ui.ctx());
         chat.press = slots
             .iter()
@@ -1635,6 +1700,9 @@ fn handle_pointer(
                 },
                 dragging: false,
                 touch,
+                text: (!touch && !covered && !selecting && !modifiers.command && !modifiers.shift)
+                    .then(|| text_press(slot, &messages[slot.index], position))
+                    .flatten(),
             });
     }
     // Touch: moving the finger is scrolling, never a selection gesture.
@@ -1654,6 +1722,11 @@ fn handle_pointer(
         let moved = (position - press.origin).length() > DRAG_START_DISTANCE;
         if moved && current.is_some_and(|current| current != press.anchor) {
             press.dragging = true;
+            chat.text_selection = None;
+        } else if press.dragging && press.text.is_some() && current == Some(press.anchor) {
+            // Back in the bubble where the drag started: select its text again.
+            press.dragging = false;
+            chat.selection.clear();
         }
         if let (true, Some(current)) = (press.dragging, current) {
             let (anchor, base) = (press.anchor, press.base.clone());
@@ -1661,6 +1734,7 @@ fn handle_pointer(
             autoscroll(ui, position.y);
         }
     }
+    drag_text(ui, chat, messages, slots, position);
     if !released {
         return;
     }
@@ -1692,6 +1766,73 @@ fn handle_pointer(
         return;
     }
     chat.last_clicked = Some(press.anchor);
+}
+
+/// Another layer (a menu, a dialog) is above the message list at `position`.
+fn is_covered(ui: &egui::Ui, position: egui::Pos2) -> bool {
+    ui.ctx()
+        .layer_id_at(position)
+        .is_some_and(|layer| layer != ui.layer_id())
+}
+
+/// A press on the context menu keeps the selected text, which "Copy selected text" needs.
+fn pressed_in_menu(ui: &egui::Ui, position: egui::Pos2) -> bool {
+    egui::Popup::is_any_open(ui.ctx()) && is_covered(ui, position)
+}
+
+fn text_press(
+    slot: &RowSlot,
+    message: &MessageView,
+    position: egui::Pos2,
+) -> Option<TextSelection> {
+    let anchor = text_selection::position_at(&slot.text, position)?;
+    Some(TextSelection {
+        message: message.id,
+        text_hash: egui::util::hash(&message.text),
+        range: TextRange {
+            anchor,
+            head: anchor,
+        },
+    })
+}
+
+/// Extends the text selection to the pointer while a drag stays on the bubble it started in.
+fn drag_text(
+    ui: &mut egui::Ui,
+    chat: &mut ChatView,
+    messages: &[MessageView],
+    slots: &[RowSlot],
+    position: egui::Pos2,
+) {
+    let Some(start) = chat
+        .press
+        .as_ref()
+        .filter(|press| !press.dragging)
+        .and_then(|press| press.text)
+    else {
+        return;
+    };
+    // Below egui's click distance this is still a click (on a link, for example).
+    if !ui.input(|input| input.pointer.is_decidedly_dragging()) {
+        return;
+    }
+    let head = slots
+        .iter()
+        .find(|slot| messages[slot.index].id == start.message)
+        .and_then(|slot| text_selection::position_at(&slot.text, position));
+    let Some(head) = head else { return };
+    let range = TextRange {
+        head,
+        ..start.range
+    };
+    let extended = Some(TextSelection { range, ..start });
+    if chat.text_selection != extended {
+        chat.text_selection = extended;
+        // The rows of this frame are already painted.
+        ui.ctx().request_repaint();
+    }
+    ui.set_cursor_icon(egui::CursorIcon::Text);
+    autoscroll(ui, position.y);
 }
 
 /// Selects every message from `from` through `to`, keeping `base` when a drag adds to it.
@@ -1814,6 +1955,12 @@ fn apply_action(
             ui.ctx().request_repaint();
         }
         Action::Copy => ui.ctx().copy_text(message.text.clone()),
+        Action::CopySelected => {
+            if let Some(selection) = &chat.text_selection {
+                ui.ctx()
+                    .copy_text(bubble::text_in_range(ui, message, &selection.range));
+            }
+        }
         Action::SaveAs => {
             let Some(attachment) = &message.attachment else {
                 return;
@@ -1976,6 +2123,7 @@ mod tests {
         draft: String,
         sent: Vec<Command>,
         opened_urls: Vec<String>,
+        copied: Vec<String>,
         voice: VoiceUi,
     }
 
@@ -1990,6 +2138,7 @@ mod tests {
                 draft: String::new(),
                 sent: Vec::new(),
                 opened_urls: Vec::new(),
+                copied: Vec::new(),
                 voice: VoiceUi::for_tests(),
             }
         }
@@ -2021,6 +2170,7 @@ mod tests {
                 draft,
                 sent,
                 opened_urls,
+                copied,
                 voice,
             } = self;
             let mut output = ctx.run_ui(input, |ui| {
@@ -2038,7 +2188,28 @@ mod tests {
                     _ => None,
                 })
                 .collect();
+            *copied = output
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
             output.textures_delta.clear();
+        }
+
+        /// Drags across the whole bubble of `row`, staying inside it.
+        fn drag_across(&mut self, row: usize) {
+            let rect = self.chat.row_rects[row].shrink(1.0);
+            self.press(rect.left_center(), egui::Modifiers::NONE);
+            self.release(rect.right_center(), egui::Modifiers::NONE);
+        }
+
+        fn copy(&mut self) -> Vec<String> {
+            self.frame(vec![egui::Event::Copy], egui::Modifiers::NONE);
+            std::mem::take(&mut self.copied)
         }
 
         fn center(&self, row: usize) -> egui::Pos2 {
@@ -2131,6 +2302,100 @@ mod tests {
         harness.press(start, egui::Modifiers::NONE);
         harness.release(end, egui::Modifiers::NONE);
         assert_eq!(harness.selected(), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn drag_inside_a_bubble_selects_its_text_and_ctrl_c_copies_it() {
+        let mut harness = warmed_up();
+        let text = harness.state.conversations[&CONTACT][1].text.clone();
+        harness.drag_across(1);
+        assert!(harness.selected().is_empty());
+        assert_eq!(harness.copy(), vec![text]);
+
+        let at = harness.center(2);
+        harness.press(at, egui::Modifiers::NONE);
+        harness.release(at, egui::Modifiers::NONE);
+        assert!(harness.copy().is_empty(), "a click drops the selection");
+    }
+
+    #[test]
+    fn copying_selected_bubble_text_wins_over_the_focused_composer() {
+        let mut harness = warmed_up();
+        harness.draft = "unsent draft".to_owned();
+        let text = harness.state.conversations[&CONTACT][1].text.clone();
+        harness.frame(
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(harness.copy(), vec!["unsent draft".to_owned()]);
+        harness.drag_across(1);
+        assert_eq!(harness.copy(), vec![text]);
+    }
+
+    #[test]
+    fn a_text_drag_into_another_message_selects_messages_and_back_selects_text() {
+        let mut harness = warmed_up();
+        let start = harness.chat.row_rects[1].shrink(1.0).left_center();
+        let other = harness.center(3);
+        let back = harness.chat.row_rects[1].right_center();
+        harness.press(start, egui::Modifiers::NONE);
+        harness.frame(
+            vec![egui::Event::PointerMoved(other)],
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(harness.selected().len(), 3);
+        assert!(harness.chat.text_selection.is_none());
+        harness.release(back, egui::Modifiers::NONE);
+        assert!(harness.selected().is_empty());
+        assert_eq!(harness.copy().len(), 1);
+    }
+
+    #[test]
+    fn editing_the_message_or_escape_ends_the_text_selection() {
+        let mut harness = warmed_up();
+        harness.drag_across(1);
+        assert!(harness.chat.text_selection.is_some());
+        harness.state.conversations.get_mut(&CONTACT).expect("chat")[1].text = "new".into();
+        assert!(harness.copy().is_empty());
+
+        harness.drag_across(1);
+        assert!(harness.chat.text_selection.is_some());
+        harness.frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            egui::Modifiers::NONE,
+        );
+        assert!(harness.chat.text_selection.is_none());
+    }
+
+    #[test]
+    fn a_long_note_copies_the_dragged_part() {
+        let mut harness = Harness::new();
+        let note = "0123456789 ".repeat(bubble::WINDOWED_TEXT_BYTES / 5);
+        let messages = harness.state.conversations.get_mut(&CONTACT).expect("chat");
+        messages.truncate(1);
+        messages[0].text = note.clone();
+        for _ in 0..3 {
+            harness.frame(vec![], egui::Modifiers::NONE);
+        }
+        let x = harness.center(0).x;
+        harness.press(egui::pos2(x, 200.0), egui::Modifiers::NONE);
+        harness.release(egui::pos2(x, 300.0), egui::Modifiers::NONE);
+        let copied = harness.copy();
+        assert_eq!(copied.len(), 1);
+        assert!(copied[0].len() > 100, "{:?}", copied[0]);
+        assert!(note.contains(&copied[0]));
     }
 
     #[test]

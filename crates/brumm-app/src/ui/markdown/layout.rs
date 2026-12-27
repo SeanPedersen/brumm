@@ -9,7 +9,7 @@ use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Pos2, Rect, Stroke
 
 use super::fonts::bold_family;
 use super::parse::{Block, BlockKind, ColumnAlign, Doc, Inline, Marker, Table};
-use crate::ui::{links::TextLink, theme};
+use crate::ui::{links::TextLink, text_selection::TextRange, theme};
 
 /// Indexed by heading level − 1.
 const HEADING_SIZES: [f32; 6] = [21.0, 19.0, 17.0, 16.0, 15.0, 15.0];
@@ -32,6 +32,9 @@ const TABLE_CELL_PADDING: Vec2 = egui::vec2(8.0, 4.0);
 const TABLE_MIN_COLUMN_WIDTH: f32 = 40.0;
 /// Width of an empty paragraph's placeholder, so an empty list item keeps a line of height.
 const EMPTY_LINE_TEXT: &str = " ";
+const BLOCK_SEPARATOR: &str = "\n\n";
+const LINE_SEPARATOR: &str = "\n";
+const CELL_SEPARATOR: &str = "\t";
 const CODE_BG: Color32 = Color32::from_black_alpha(70);
 const TABLE_HEADER_BG: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
 const LINE_COLOR: Color32 = Color32::from_rgba_premultiplied(45, 45, 45, 45);
@@ -40,6 +43,9 @@ pub struct PlacedText {
     pub offset: Vec2,
     pub galley: Arc<Galley>,
     pub links: Vec<TextLink>,
+    /// What copying puts between this text and the one before it. `None` for list numbers:
+    /// they are drawn, not selected.
+    pub separator: Option<&'static str>,
 }
 
 enum Decoration {
@@ -77,6 +83,32 @@ pub struct Rendered {
 }
 
 impl Rendered {
+    pub fn highlight(&mut self, visuals: &egui::Visuals, range: &TextRange) {
+        for (block, text) in self.texts.iter_mut().enumerate() {
+            if text.separator.is_some() {
+                range.highlight(visuals, &mut text.galley, block, 0);
+            }
+        }
+    }
+
+    /// The selected text without its markup.
+    pub fn selected_text(&self, range: &TextRange) -> String {
+        let mut selected = String::new();
+        for (block, text) in self.texts.iter().enumerate() {
+            let content = text.galley.text();
+            let (Some(separator), Some(bytes)) =
+                (text.separator, range.within(block, 0, content.len()))
+            else {
+                continue;
+            };
+            if !selected.is_empty() {
+                selected.push_str(separator);
+            }
+            selected.push_str(content.get(bytes).unwrap_or_default());
+        }
+        selected
+    }
+
     pub fn paint(&self, painter: &egui::Painter, origin: Pos2) {
         let shift = origin.to_vec2();
         for decoration in &self.decorations {
@@ -151,11 +183,17 @@ pub fn layout(ui: &egui::Ui, doc: &Doc, body_size: f32, max_width: f32) -> Rende
         y: 0.0,
         width: 0.0,
         last_row_width: 0.0,
+        separator: BLOCK_SEPARATOR,
     };
     let mut previous: Option<&Block> = None;
     for block in &doc.blocks {
         if let Some(previous) = previous {
             out.y += block_gap(previous, block);
+            out.separator = if inside_one_list(previous, block) {
+                LINE_SEPARATOR
+            } else {
+                BLOCK_SEPARATOR
+            };
         }
         out.block(block, previous);
         previous = Some(block);
@@ -164,12 +202,15 @@ pub fn layout(ui: &egui::Ui, doc: &Doc, body_size: f32, max_width: f32) -> Rende
 }
 
 fn block_gap(previous: &Block, block: &Block) -> f32 {
-    let inside_one_list = previous.list_depth > 0 && block.list_depth > 0;
-    if inside_one_list {
+    if inside_one_list(previous, block) {
         LIST_ITEM_GAP
     } else {
         BLOCK_GAP
     }
+}
+
+fn inside_one_list(previous: &Block, block: &Block) -> bool {
+    previous.list_depth > 0 && block.list_depth > 0
 }
 
 struct Builder<'a> {
@@ -181,6 +222,8 @@ struct Builder<'a> {
     y: f32,
     width: f32,
     last_row_width: f32,
+    /// Goes in front of the next placed text when copying.
+    separator: &'static str,
 }
 
 impl Builder<'_> {
@@ -310,6 +353,7 @@ impl Builder<'_> {
                     row_top + TABLE_CELL_PADDING.y,
                 );
                 self.place(offset, galley, links);
+                self.separator = CELL_SEPARATOR;
                 cell_left += width;
             }
             self.y = row_top + height + TABLE_CELL_PADDING.y * 2.0;
@@ -325,6 +369,7 @@ impl Builder<'_> {
                 });
             }
             row_tops.push(self.y);
+            self.separator = LINE_SEPARATOR;
         }
         let right = left + widths.iter().sum::<f32>();
         self.grid(left, right, &row_tops, &widths);
@@ -410,6 +455,7 @@ impl Builder<'_> {
                     offset: Vec2::new(x, y),
                     galley,
                     links: Vec::new(),
+                    separator: None,
                 });
             }
         }
@@ -445,6 +491,7 @@ impl Builder<'_> {
             offset,
             galley,
             links,
+            separator: Some(self.separator),
         });
     }
 
@@ -590,6 +637,25 @@ mod tests {
             );
             assert!(out.size.y > 0.0);
         }
+    }
+
+    #[test]
+    fn selected_text_drops_markup_and_keeps_the_structure() {
+        use crate::ui::text_selection::TextPos;
+        let out = rendered(
+            "# Title\n\nsome **bold** text\n\n1. one\n2. two\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+        );
+        let everything = TextRange {
+            anchor: TextPos { block: 0, byte: 2 },
+            head: TextPos {
+                block: out.texts.len(),
+                byte: 0,
+            },
+        };
+        assert_eq!(
+            out.selected_text(&everything),
+            "tle\n\nsome bold text\n\none\ntwo\n\na\tb\n1\t2"
+        );
     }
 
     #[test]

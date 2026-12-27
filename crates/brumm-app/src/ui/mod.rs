@@ -37,6 +37,7 @@ pub mod sidebar;
 pub mod sound;
 pub mod starting;
 mod sync_hint;
+mod text_selection;
 pub mod theme;
 pub mod time_fmt;
 pub mod voice;
