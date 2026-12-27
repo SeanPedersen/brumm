@@ -5,7 +5,7 @@
 //! appears while the list is scrolled up and jumps back to the newest message.
 //! Message selection works Telegram-style: right-click → Select (or Ctrl+click), then click more
 //! messages; Copy / Delete act on the selection, Esc leaves. A mouse drag inside one bubble selects
-//! its text (Ctrl+C copies it); dragging on into another message selects whole messages instead.
+//! its text, a double-click a word, a triple-click all of it (Ctrl+C copies); dragging on into another message selects whole messages instead.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1754,6 +1754,14 @@ fn handle_pointer(
     if !clicked_in_place || press.anchor >= messages.len() {
         return;
     }
+    if let Some(start) = press.text
+        && let Some(range) = multi_click_range(ui, messages, slots, start.message, position)
+    {
+        chat.text_selection = Some(TextSelection { range, ..start });
+        // The rows of this frame are already painted.
+        ui.ctx().request_repaint();
+        return;
+    }
     if modifiers.shift {
         let from = chat
             .last_clicked
@@ -1794,6 +1802,31 @@ fn text_press(
             head: anchor,
         },
     })
+}
+
+/// A double-click on text selects the word, a triple-click the whole message.
+fn multi_click_range(
+    ui: &egui::Ui,
+    messages: &[MessageView],
+    slots: &[RowSlot],
+    message: MessageId,
+    position: egui::Pos2,
+) -> Option<TextRange> {
+    let (double, triple) = ui.input(|input| {
+        let button = egui::PointerButton::Primary;
+        (
+            input.pointer.button_double_clicked(button),
+            input.pointer.button_triple_clicked(button),
+        )
+    });
+    if !double && !triple {
+        return None;
+    }
+    let slot = slots
+        .iter()
+        .find(|slot| messages[slot.index].id == message)?;
+    let word = text_selection::word_at(&slot.text, position)?;
+    Some(if triple { TextRange::ALL } else { word })
 }
 
 /// Extends the text selection to the pointer while a drag stays on the bubble it started in.
@@ -2207,6 +2240,20 @@ mod tests {
             self.release(rect.right_center(), egui::Modifiers::NONE);
         }
 
+        fn click_times(&mut self, at: egui::Pos2, times: usize) {
+            for _ in 0..times {
+                self.press(at, egui::Modifiers::NONE);
+                self.release(at, egui::Modifiers::NONE);
+            }
+        }
+
+        fn reactions(&self) -> usize {
+            self.sent
+                .iter()
+                .filter(|command| matches!(command, Command::React { .. }))
+                .count()
+        }
+
         fn copy(&mut self) -> Vec<String> {
             self.frame(vec![egui::Event::Copy], egui::Modifiers::NONE);
             std::mem::take(&mut self.copied)
@@ -2316,6 +2363,44 @@ mod tests {
         harness.press(at, egui::Modifiers::NONE);
         harness.release(at, egui::Modifiers::NONE);
         assert!(harness.copy().is_empty(), "a click drops the selection");
+    }
+
+    /// Row 1 shows `text`; returns a point on its first word.
+    fn on_first_word(harness: &mut Harness, text: &str) -> egui::Pos2 {
+        harness.state.conversations.get_mut(&CONTACT).expect("chat")[1].text = text.to_owned();
+        for _ in 0..3 {
+            harness.frame(vec![], egui::Modifiers::NONE);
+        }
+        harness.chat.row_rects[1].min + theme::BUBBLE_PADDING + Vec2::splat(6.0)
+    }
+
+    #[test]
+    fn double_click_selects_the_word_and_triple_click_the_message() {
+        for (source, whole) in [
+            ("hello big world", "hello big world"),
+            ("hello **big**\n\nworld", "hello big\n\nworld"),
+        ] {
+            let mut harness = warmed_up();
+            let at = on_first_word(&mut harness, source);
+            harness.click_times(at, 2);
+            assert_eq!(harness.copy(), vec!["hello".to_owned()]);
+
+            let mut harness = warmed_up();
+            let at = on_first_word(&mut harness, source);
+            harness.click_times(at, 3);
+            assert_eq!(harness.copy(), vec![whole.to_owned()]);
+            assert_eq!(harness.reactions(), 0);
+        }
+    }
+
+    #[test]
+    fn double_click_beside_the_text_reacts() {
+        let mut harness = warmed_up();
+        on_first_word(&mut harness, "hello");
+        let beside = harness.chat.row_rects[1].right_bottom() - Vec2::splat(3.0);
+        harness.click_times(beside, 2);
+        assert_eq!(harness.reactions(), 1);
+        assert!(harness.copy().is_empty());
     }
 
     #[test]

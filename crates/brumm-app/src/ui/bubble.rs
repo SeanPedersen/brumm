@@ -21,7 +21,7 @@ use crate::{
         emoji, files, icons,
         links::TextLink,
         markdown,
-        text_selection::{Segment, TextRange},
+        text_selection::{self, Segment, TextRange, byte_under},
         theme, time_fmt,
         voice::{self, VoiceAction, VoiceView},
     },
@@ -70,7 +70,7 @@ const TAIL_CURVE_STEPS: usize = 8;
 /// Light-blue wash over a selected message row, like Telegram's.
 const SELECTED_ROW_TINT: Color32 = Color32::from_rgba_premultiplied(0x10, 0x28, 0x3A, 0x40);
 const MIN_BUBBLE_WIDTH: f32 = 120.0;
-/// Reactions offered at the top of the context menu; double-click uses the first.
+/// Reactions offered at the top of the context menu; double-click beside the text uses the first.
 const QUICK_REACTIONS: [&str; 7] = ["❤", "👍", "😂", "😮", "😢", "🙏", "🔥"];
 const CHIP_HEIGHT: f32 = 24.0;
 const CHIP_PADDING_X: f32 = 8.0;
@@ -454,15 +454,23 @@ pub fn show(ui: &mut egui::Ui, message: &MessageView, inputs: &Inputs) -> Output
     {
         actions.push(Action::Voice(action));
     }
+    // With a mouse, a double-click on a word selects it (the chat view does that).
+    let on_word = || {
+        !touch::is_touch_device(ui.ctx())
+            && response
+                .interact_pointer_pos()
+                .is_some_and(|pos| text_selection::word_at(&painted.text, pos).is_some())
+    };
     // A quick second press on a voice control is not a reaction.
     if response.double_clicked()
+        && !on_word()
         && !link_clickable
         && voice_action.is_none()
         && !inputs.selection_mode
     {
         actions.push(Action::React(QUICK_REACTIONS[0].to_owned()));
     }
-    if response.clicked() && !response.double_clicked() {
+    if response.clicked() && !response.double_clicked() && !response.triple_clicked() {
         if let Some(url) = painted.link.clone()
             && link_clickable
         {
@@ -886,28 +894,6 @@ fn link_under<'a>(
     links
         .iter()
         .find(|link| (link.start..link.end).contains(&byte))
-}
-
-/// Byte offset of the glyph under a galley-local point. Misses the gaps between lines.
-fn byte_under(galley: &Galley, local: Vec2) -> Option<usize> {
-    let mut chars = galley.text().char_indices();
-    for row in &galley.rows {
-        let in_row = local.y >= row.min_y() && local.y < row.max_y();
-        let x = local.x - row.pos.x;
-        for glyph in &row.glyphs {
-            let (byte, _) = chars.next()?;
-            if in_row {
-                let rect = glyph.logical_rect();
-                if x >= rect.min.x && x < rect.max.x {
-                    return Some(byte);
-                }
-            }
-        }
-        if row.ends_with_newline {
-            chars.next()?;
-        }
-    }
-    None
 }
 
 #[cfg(test)]

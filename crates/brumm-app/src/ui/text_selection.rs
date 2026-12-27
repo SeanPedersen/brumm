@@ -1,14 +1,15 @@
-//! Mouse selection of the text inside one bubble: which part is selected, which character is under
-//! the pointer, and the highlight. A bubble paints one or more [`Segment`]s (one per markdown
+//! Mouse selection of the text inside one bubble: which part is selected, which character or word
+//! is under the pointer, and the highlight. A bubble paints one or more [`Segment`]s (one per markdown
 //! block, or the visible slice of a long note); positions stay valid when these are laid out anew.
 
 use std::{ops::Range, sync::Arc};
 
 use egui::{
-    Galley, Pos2, Rect, Visuals,
+    Galley, Pos2, Rect, Vec2, Visuals,
     text::{CCursor, CharIndex},
     text_selection::{CCursorRange, visuals::paint_text_selection},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::theme;
 
@@ -29,6 +30,15 @@ pub struct TextRange {
 }
 
 impl TextRange {
+    /// A whole message, however many blocks it has and also when only a slice is laid out.
+    pub const ALL: Self = Self {
+        anchor: TextPos { block: 0, byte: 0 },
+        head: TextPos {
+            block: usize::MAX,
+            byte: 0,
+        },
+    };
+
     pub fn is_empty(&self) -> bool {
         self.anchor == self.head
     }
@@ -100,6 +110,50 @@ pub fn position_at(segments: &[Segment], pointer: Pos2) -> Option<TextPos> {
     })
 }
 
+/// The word (or run of spaces, or symbol) under `pointer`. `None` beside the text.
+pub fn word_at(segments: &[Segment], pointer: Pos2) -> Option<TextRange> {
+    segments.iter().find_map(|segment| {
+        let byte = byte_under(&segment.galley, pointer - segment.origin)?;
+        let word = word_around(segment.galley.text(), byte)?;
+        let pos = |byte| TextPos {
+            block: segment.block,
+            byte: segment.base + byte,
+        };
+        Some(TextRange {
+            anchor: pos(word.start),
+            head: pos(word.end),
+        })
+    })
+}
+
+fn word_around(text: &str, byte: usize) -> Option<Range<usize>> {
+    text.split_word_bound_indices()
+        .map(|(start, word)| start..start + word.len())
+        .find(|word| word.contains(&byte))
+}
+
+/// Byte offset of the glyph under a galley-local point. Misses the gaps between lines.
+pub fn byte_under(galley: &Galley, local: Vec2) -> Option<usize> {
+    let mut chars = galley.text().char_indices();
+    for row in &galley.rows {
+        let in_row = local.y >= row.min_y() && local.y < row.max_y();
+        let x = local.x - row.pos.x;
+        for glyph in &row.glyphs {
+            let (byte, _) = chars.next()?;
+            if in_row {
+                let rect = glyph.logical_rect();
+                if x >= rect.min.x && x < rect.max.x {
+                    return Some(byte);
+                }
+            }
+        }
+        if row.ends_with_newline {
+            chars.next()?;
+        }
+    }
+    None
+}
+
 fn byte_of_char(text: &str, index: CharIndex) -> usize {
     text.char_indices()
         .nth(index.0)
@@ -149,6 +203,25 @@ mod tests {
         assert_eq!(range.within(0, 100, 100), Some(0..50));
         assert_eq!(range.within(0, 0, 100), Some(50..100));
         assert_eq!(range.within(0, 200, 100), None);
+    }
+
+    #[test]
+    fn a_word_keeps_its_apostrophe_and_drops_punctuation() {
+        let text = "I don't, größe 👩‍👧!";
+        let word = |needle: &str| {
+            let byte = text.find(needle).expect("in the text");
+            word_around(text, byte).map(|range| &text[range])
+        };
+        assert_eq!(word("on't"), Some("don't"));
+        assert_eq!(word("öße"), Some("größe"));
+        assert_eq!(word("👩"), Some("👩‍👧"));
+        assert_eq!(word_around(text, text.len()), None);
+    }
+
+    #[test]
+    fn all_covers_every_block() {
+        assert_eq!(TextRange::ALL.within(0, 0, 4), Some(0..4));
+        assert_eq!(TextRange::ALL.within(7, 100, 4), Some(0..4));
     }
 
     #[test]

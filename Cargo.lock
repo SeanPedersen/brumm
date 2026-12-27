@@ -971,6 +971,7 @@ dependencies = [
  "tracing-subscriber",
  "tracing-web",
  "tray-icon",
+ "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

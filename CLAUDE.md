@@ -52,7 +52,7 @@ CLI/daemon protocol: **crates/brumm-cli/protocol.md**. Deploy: `deploy/`.
 - Window the open chat: lay out only rows near the viewport; off-screen rows keep estimated heights. Very long plain notes shape only visible lines.
 - No visual shift when rows appear above the view: adjust the scroll offset by the same height in the same frame.
 - Bound every cache (selected conversation only, LRU with entry and byte caps). Large originals stay in the DB.
-- Mouse drag inside a bubble selects its text (`ui/text_selection.rs`: positions are block + byte, so they survive relayout
+- Mouse drag inside a bubble selects its text, double-click a word, triple-click all; double-click beside the text reacts ❤ (`ui/text_selection.rs`: positions are block + byte, so they survive relayout
   and windowing); crossing into another message selects whole messages. Touch drags only scroll.
 - Gesture handlers read `pointer.interact_pos()`, not `latest_pos()`.
 - On the web, the send button needs a DOM overlay and the composer needs touch-event-time focus (iOS keyboard/clipboard rules). Don't remove them.
